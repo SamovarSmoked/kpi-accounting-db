@@ -1,23 +1,13 @@
--- ============================================================================
--- KPI System MVP — Seed Data
--- 3 моделі відеокарт | 2 зміни по порядку | 16 робітників (по 8 на зміну)
--- 5 етапів циклу (до ПРОДАНО) | 30 палет із QR-кодами
--- ============================================================================
-
--- 1. Моделі відеокарт (ціни умовні, у USD — легко змінюються під реальний прайс)
 INSERT INTO products (sku, name, unit_cost, sale_price) VALUES
     ('GPU-RX-600', 'NovaForce RX 600 8GB',  210.00, 349.00),
     ('GPU-RX-700', 'NovaForce RX 700 12GB', 340.00, 549.00),
     ('GPU-RX-800', 'NovaForce RX 800 16GB', 520.00, 849.00);
 
--- 2. Дві зміни по порядку (Зміна 1 активна на старті, Зміна 2 іде наступною)
 INSERT INTO shifts (shift_order, name, started_at, ended_at, is_active) VALUES
     (1, 'Зміна 1 (Денна 08:00–16:00)',   '2026-12-17 08:00:00+02', NULL, TRUE),
     (2, 'Зміна 2 (Вечірня 16:00–00:00)', '2026-12-17 16:00:00+02', NULL, FALSE);
 
--- 3. 16 робітників: 8 у Зміні 1 та 8 у Зміні 2
 INSERT INTO employees (full_name, badge_code, default_shift_id, role_title) VALUES
-    -- Зміна 1 (id = 1)
     ('Олександр Коваленко', 'EMP-101', 1, 'Монтажник SMT'),
     ('Дмитро Бондаренко',   'EMP-102', 1, 'Монтажник SMT'),
     ('Ірина Мельник',       'EMP-103', 1, 'Збиральник СО'),
@@ -26,7 +16,6 @@ INSERT INTO employees (full_name, badge_code, default_shift_id, role_title) VALU
     ('Максим Кравченко',    'EMP-106', 1, 'Інженер тестування'),
     ('Олена Савченко',      'EMP-107', 1, 'Пакувальник'),
     ('Андрій Поліщук',      'EMP-108', 1, 'Логіст / Відвантаження'),
-    -- Зміна 2 (id = 2)
     ('Віктор Лисенко',      'EMP-201', 2, 'Монтажник SMT'),
     ('Тетяна Мороз',        'EMP-202', 2, 'Монтажник SMT'),
     ('Артем Руденко',       'EMP-203', 2, 'Збиральник СО'),
@@ -36,7 +25,6 @@ INSERT INTO employees (full_name, badge_code, default_shift_id, role_title) VALU
     ('Денис Сидоренко',     'EMP-207', 2, 'Пакувальник'),
     ('Катерина Захаренко',  'EMP-208', 2, 'Логіст / Відвантаження');
 
--- 4. Робочий цикл виробництва відеокарти + фінальний етап ПРОДАНО
 INSERT INTO operations (code, name, sequence_order, norm_per_hour, kpi_weight, is_packing, is_final_sale, rules_json) VALUES
     ('OP-PCB',   'Монтаж плати (SMT)',           1, 20.00, 1.300, FALSE, FALSE, '{"min_seconds_between_scans": 15}'),
     ('OP-COOL',  'Збірка охолодження і корпусу', 2, 25.00, 1.150, FALSE, FALSE, '{"min_seconds_between_scans": 10}'),
@@ -44,19 +32,18 @@ INSERT INTO operations (code, name, sequence_order, norm_per_hour, kpi_weight, i
     ('OP-PACK',  'Пакування та пломбування',     4, 40.00, 1.000, TRUE,  FALSE, '{"min_seconds_between_scans": 5}'),
     ('OP-SOLD',  'ПРОДАНО (Відвантаження)',      5, 60.00, 1.000, FALSE, TRUE,  '{"requires_packed": true}');
 
--- 5. 30 палет відеокарт (по 10 палет на кожну модель)
 INSERT INTO pallets (qr_code, product_id, planned_qty, status)
 SELECT
-    'PLT-GPU-' || LPAD(gs::text, 4, '0'),
+    'PLT-GPU-' || LPAD(pallet_number::text, 4, '0'),
     CASE
-        WHEN gs <= 10 THEN 1  -- NovaForce RX 600 (по 20 шт/палета)
-        WHEN gs <= 20 THEN 2  -- NovaForce RX 700 (по 15 шт/палета)
-        ELSE 3                -- NovaForce RX 800 (по 10 шт/палета)
+        WHEN pallet_number <= 10 THEN 1
+        WHEN pallet_number <= 20 THEN 2
+        ELSE 3
     END,
     CASE
-        WHEN gs <= 10 THEN 20
-        WHEN gs <= 20 THEN 15
+        WHEN pallet_number <= 10 THEN 20
+        WHEN pallet_number <= 20 THEN 15
         ELSE 10
     END,
     'in_production'
-FROM generate_series(1, 30) AS gs;
+FROM generate_series(1, 30) AS pallet_number;

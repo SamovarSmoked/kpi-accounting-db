@@ -1,8 +1,3 @@
--- ============================================================================
--- KPI System MVP — Initial PostgreSQL Schema (GPU Manufacturing + Sales)
--- ============================================================================
-
--- 1. Products (моделі відеокарт, собівартість та ціна продажу)
 CREATE TABLE products (
     id          SERIAL PRIMARY KEY,
     sku         VARCHAR(64)    UNIQUE NOT NULL,
@@ -13,7 +8,6 @@ CREATE TABLE products (
     created_at  TIMESTAMPTZ    NOT NULL DEFAULT NOW()
 );
 
--- 2. Shifts (зміни, що працюють по порядку)
 CREATE TABLE shifts (
     id          SERIAL PRIMARY KEY,
     shift_order INT         NOT NULL,
@@ -23,7 +17,6 @@ CREATE TABLE shifts (
     is_active   BOOLEAN     NOT NULL DEFAULT FALSE
 );
 
--- 3. Employees (робітники, прив'язані до своєї зміни)
 CREATE TABLE employees (
     id               SERIAL PRIMARY KEY,
     full_name        TEXT        NOT NULL,
@@ -34,7 +27,6 @@ CREATE TABLE employees (
     created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- 4. Operations (робочий цикл + можливість додавати нові операції в реальному часі)
 CREATE TABLE operations (
     id             SERIAL PRIMARY KEY,
     code           VARCHAR(64)    UNIQUE NOT NULL,
@@ -50,7 +42,6 @@ CREATE TABLE operations (
     created_at     TIMESTAMPTZ    NOT NULL DEFAULT NOW()
 );
 
--- 5. Pallets (палети з QR-кодами)
 CREATE TABLE pallets (
     id           SERIAL PRIMARY KEY,
     qr_code      VARCHAR(128)   UNIQUE NOT NULL,
@@ -62,7 +53,6 @@ CREATE TABLE pallets (
     updated_at   TIMESTAMPTZ    NOT NULL DEFAULT NOW()
 );
 
--- 6. Scan Events (append-only журнал усіх виробничих подій та продажів)
 CREATE TABLE scan_events (
     id           BIGSERIAL PRIMARY KEY,
     shift_id     INT            NOT NULL REFERENCES shifts(id),
@@ -76,16 +66,13 @@ CREATE TABLE scan_events (
     scanned_at   TIMESTAMPTZ    NOT NULL DEFAULT NOW()
 );
 
--- Анти-дубль: одну палету не можна двічі провести по одній і тій самій операції
 CREATE UNIQUE INDEX uq_scan_pallet_operation
     ON scan_events (pallet_id, operation_id)
     WHERE event_type = 'scan';
 
--- Швидкий прогрів вкладеної хеш-таблиці (PersonId -> OperationId -> Stats) за зміну
 CREATE INDEX idx_scan_events_shift_emp_op
     ON scan_events (shift_id, employee_id, operation_id);
 
--- 7. Sales Ledger (автоматичний облік продажів, виручки та прибутку після етапу ПРОДАНО)
 CREATE TABLE sales_ledger (
     id            BIGSERIAL PRIMARY KEY,
     scan_event_id BIGINT         UNIQUE NOT NULL REFERENCES scan_events(id),
@@ -100,9 +87,6 @@ CREATE TABLE sales_ledger (
     sold_at       TIMESTAMPTZ    NOT NULL DEFAULT NOW()
 );
 
--- ============================================================================
--- Автоматизація переходів: Пакування -> packed, ПРОДАНО -> sold + sales_ledger
--- ============================================================================
 CREATE OR REPLACE FUNCTION fn_handle_pallet_stage_transition()
 RETURNS TRIGGER AS $$
 DECLARE
@@ -121,7 +105,6 @@ BEGIN
       FROM operations
      WHERE id = NEW.operation_id;
 
-    -- Якщо пройдено етап пакування -> палета готова до продажу
     IF v_is_packing THEN
         UPDATE pallets
            SET status = 'packed',
@@ -130,13 +113,12 @@ BEGIN
            AND status = 'in_production';
     END IF;
 
-    -- Якщо пройдено фінальний етап ПРОДАНО -> оновлюємо статус і фіксуємо заробіток
     IF v_is_final_sale THEN
-        SELECT p.product_id, pr.unit_cost, pr.sale_price
+        SELECT pallet.product_id, product.unit_cost, product.sale_price
           INTO v_product_id, v_unit_cost, v_sale_price
-          FROM pallets p
-          JOIN products pr ON pr.id = p.product_id
-         WHERE p.id = NEW.pallet_id;
+          FROM pallets pallet
+          JOIN products product ON product.id = pallet.product_id
+         WHERE pallet.id = NEW.pallet_id;
 
         UPDATE pallets
            SET status = 'sold',
