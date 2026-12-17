@@ -29,15 +29,15 @@ public sealed class PostgresKpiIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task DuplicatePalletScan_IsBlockedByUniqueIndex_AndDoesNotMutateCache()
     {
-        var first = await _engine.RecordPalletScanAsync("EMP-101", "OP-PCB", "PLT-GPU-0001");
-        var second = await _engine.RecordPalletScanAsync("EMP-102", "OP-PCB", "PLT-GPU-0001");
+        var firstScanOutcome = await _engine.RecordPalletScanAsync("EMP-101", "OP-PCB", "PLT-GPU-0001");
+        var secondScanOutcome = await _engine.RecordPalletScanAsync("EMP-102", "OP-PCB", "PLT-GPU-0001");
 
-        Assert.True(first.Success);
-        Assert.NotNull(first.UpdatedStats);
-        Assert.Equal(20m, first.UpdatedStats!.GoodQty);
+        Assert.True(firstScanOutcome.Success);
+        Assert.NotNull(firstScanOutcome.UpdatedStats);
+        Assert.Equal(20m, firstScanOutcome.UpdatedStats!.GoodQty);
 
-        Assert.False(second.Success);
-        Assert.Equal("DUPLICATE_SCAN", second.ErrorCode);
+        Assert.False(secondScanOutcome.Success);
+        Assert.Equal("DUPLICATE_SCAN", secondScanOutcome.ErrorCode);
         Assert.Empty(_cache.GetEmployeeStats(2));
         Assert.Equal(1, _cache.GetEmployeeStats(1)[1].PalletsCount);
     }
@@ -49,18 +49,18 @@ public sealed class PostgresKpiIntegrationTests : IAsyncLifetime
         Assert.False(prematureSale.Success);
         Assert.Equal("NOT_PACKED", prematureSale.ErrorCode);
 
-        var pack = await _engine.RecordPalletScanAsync("EMP-107", "OP-PACK", "PLT-GPU-0001");
-        Assert.True(pack.Success);
+        var packingOutcome = await _engine.RecordPalletScanAsync("EMP-107", "OP-PACK", "PLT-GPU-0001");
+        Assert.True(packingOutcome.Success);
 
         var packedPallet = await _repository.GetPalletByQrAsync("PLT-GPU-0001");
         Assert.Equal("packed", packedPallet!.Status);
 
-        var sale = await _engine.RecordPalletScanAsync("EMP-108", "OP-SOLD", "PLT-GPU-0001");
-        Assert.True(sale.Success);
-        Assert.NotNull(sale.Sale);
-        Assert.Equal(20m, sale.Sale!.SoldQty);
-        Assert.Equal(6980.00m, sale.Sale.Revenue);
-        Assert.Equal(2780.00m, sale.Sale.Profit);
+        var saleOutcome = await _engine.RecordPalletScanAsync("EMP-108", "OP-SOLD", "PLT-GPU-0001");
+        Assert.True(saleOutcome.Success);
+        Assert.NotNull(saleOutcome.Sale);
+        Assert.Equal(20m, saleOutcome.Sale!.SoldQty);
+        Assert.Equal(6980.00m, saleOutcome.Sale.Revenue);
+        Assert.Equal(2780.00m, saleOutcome.Sale.Profit);
 
         var soldPallet = await _repository.GetPalletByQrAsync("PLT-GPU-0001");
         Assert.Equal("sold", soldPallet!.Status);
@@ -87,14 +87,14 @@ public sealed class PostgresKpiIntegrationTests : IAsyncLifetime
         Assert.Equal(1, activeShift.Id);
         Assert.Equal(1, freshCache.ActiveShiftId);
 
-        var emp1Stats = freshCache.GetEmployeeStats(1)[1];
-        Assert.Equal(38m, emp1Stats.GoodQty);
-        Assert.Equal(2m, emp1Stats.DefectQty);
-        Assert.Equal(2, emp1Stats.PalletsCount);
+        var firstEmployeeStats = freshCache.GetEmployeeStats(1)[1];
+        Assert.Equal(38m, firstEmployeeStats.GoodQty);
+        Assert.Equal(2m, firstEmployeeStats.DefectQty);
+        Assert.Equal(2, firstEmployeeStats.PalletsCount);
 
-        var emp3Stats = freshCache.GetEmployeeStats(3)[2];
-        Assert.Equal(15m, emp3Stats.GoodQty);
-        Assert.Equal(1, emp3Stats.PalletsCount);
+        var thirdEmployeeStats = freshCache.GetEmployeeStats(3)[2];
+        Assert.Equal(15m, thirdEmployeeStats.GoodQty);
+        Assert.Equal(1, thirdEmployeeStats.PalletsCount);
     }
 
     [Fact]

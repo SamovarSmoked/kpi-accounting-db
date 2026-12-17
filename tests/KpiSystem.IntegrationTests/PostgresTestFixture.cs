@@ -24,9 +24,9 @@ public sealed class PostgresTestFixture : IAsyncLifetime
     {
         await _container.StartAsync();
 
-        var dbDir = FindDbDirectory();
-        var initSql = await File.ReadAllTextAsync(Path.Combine(dbDir, "01_init.sql"));
-        _seedSql = await File.ReadAllTextAsync(Path.Combine(dbDir, "02_seed.sql"));
+        var databaseDirectory = FindDbDirectory();
+        var initSql = await File.ReadAllTextAsync(Path.Combine(databaseDirectory, "01_init.sql"));
+        _seedSql = await File.ReadAllTextAsync(Path.Combine(databaseDirectory, "02_seed.sql"));
 
         await ExecuteSqlAsync(initSql);
         await ExecuteSqlAsync(_seedSql);
@@ -50,10 +50,10 @@ public sealed class PostgresTestFixture : IAsyncLifetime
 
     private async Task ExecuteSqlAsync(string sql)
     {
-        await using var conn = new NpgsqlConnection(ConnectionString);
-        await conn.OpenAsync();
-        await using var cmd = new NpgsqlCommand(sql, conn);
-        await cmd.ExecuteNonQueryAsync();
+        await using var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(sql, connection);
+        await command.ExecuteNonQueryAsync();
     }
 
     private static string FindDbDirectory()

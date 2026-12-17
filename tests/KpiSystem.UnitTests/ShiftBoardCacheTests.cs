@@ -9,28 +9,28 @@ public sealed class ShiftBoardCacheTests
     public void ApplyScan_CreatesNewOperationsDynamically_AndAggregatesByEmployee()
     {
         var cache = new ShiftBoardCache(1);
-        var t1 = new DateTimeOffset(2026, 12, 17, 10, 0, 0, TimeSpan.Zero);
-        var t2 = t1.AddMinutes(5);
+        var firstScanTime = new DateTimeOffset(2026, 12, 17, 10, 0, 0, TimeSpan.Zero);
+        var secondScanTime = firstScanTime.AddMinutes(5);
 
-        cache.ApplyScan(1, employeeId: 1, operationId: 10, goodQty: 20m, defectQty: 1m, t1);
-        cache.ApplyScan(1, employeeId: 1, operationId: 10, goodQty: 15m, defectQty: 0m, t2);
-        cache.ApplyScan(1, employeeId: 1, operationId: 99, goodQty: 30m, defectQty: 2m, t2);
-        cache.ApplyScan(1, employeeId: 2, operationId: 10, goodQty: 50m, defectQty: 0m, t2);
+        cache.ApplyScan(1, employeeId: 1, operationId: 10, goodQty: 20m, defectQty: 1m, firstScanTime);
+        cache.ApplyScan(1, employeeId: 1, operationId: 10, goodQty: 15m, defectQty: 0m, secondScanTime);
+        cache.ApplyScan(1, employeeId: 1, operationId: 99, goodQty: 30m, defectQty: 2m, secondScanTime);
+        cache.ApplyScan(1, employeeId: 2, operationId: 10, goodQty: 50m, defectQty: 0m, secondScanTime);
 
-        var emp1 = cache.GetEmployeeStats(1);
-        var emp2 = cache.GetEmployeeStats(2);
+        var firstEmployeeStats = cache.GetEmployeeStats(1);
+        var secondEmployeeStats = cache.GetEmployeeStats(2);
 
-        Assert.Equal(2, emp1.Count);
-        Assert.Equal(35m, emp1[10].GoodQty);
-        Assert.Equal(1m, emp1[10].DefectQty);
-        Assert.Equal(2, emp1[10].PalletsCount);
-        Assert.Equal(t2, emp1[10].LastScanAt);
+        Assert.Equal(2, firstEmployeeStats.Count);
+        Assert.Equal(35m, firstEmployeeStats[10].GoodQty);
+        Assert.Equal(1m, firstEmployeeStats[10].DefectQty);
+        Assert.Equal(2, firstEmployeeStats[10].PalletsCount);
+        Assert.Equal(secondScanTime, firstEmployeeStats[10].LastScanAt);
 
-        Assert.Equal(30m, emp1[99].GoodQty);
-        Assert.Equal(2m, emp1[99].DefectQty);
+        Assert.Equal(30m, firstEmployeeStats[99].GoodQty);
+        Assert.Equal(2m, firstEmployeeStats[99].DefectQty);
 
-        Assert.Single(emp2);
-        Assert.Equal(50m, emp2[10].GoodQty);
+        Assert.Single(secondEmployeeStats);
+        Assert.Equal(50m, secondEmployeeStats[10].GoodQty);
     }
 
     [Fact]
@@ -75,11 +75,11 @@ public sealed class ShiftBoardCacheTests
         const decimal defectPerScan = 1m;
         var baseTime = DateTimeOffset.UtcNow;
 
-        var tasks = Enumerable.Range(0, threadCount).Select(t => Task.Run(() =>
+        var tasks = Enumerable.Range(0, threadCount).Select(threadIndex => Task.Run(() =>
         {
-            for (var i = 0; i < scansPerThread; i++)
+            for (var scanIndex = 0; scanIndex < scansPerThread; scanIndex++)
             {
-                cache.ApplyScan(1, employeeId: 1, operationId: 1, goodPerScan, defectPerScan, baseTime.AddMilliseconds(i));
+                cache.ApplyScan(1, employeeId: 1, operationId: 1, goodPerScan, defectPerScan, baseTime.AddMilliseconds(scanIndex));
             }
         }));
 

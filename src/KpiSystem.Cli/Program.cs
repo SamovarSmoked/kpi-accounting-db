@@ -37,13 +37,13 @@ internal sealed class KpiPostgresCli
         {
             activeShift = await _engine.WarmUpAsync();
         }
-        catch (Exception ex)
+        catch (Exception exception)
         {
-            Log("ERR", ConsoleColor.Red, $"Не вдалося підключитись до PostgreSQL: {ex.Message}");
+            Log("ERR", ConsoleColor.Red, $"Не вдалося підключитись до PostgreSQL: {exception.Message}");
             return;
         }
 
-        var warmedRows = _cache.GetBoardSnapshot().Sum(e => e.Value.Count);
+        var warmedRows = _cache.GetBoardSnapshot().Sum(entry => entry.Value.Count);
         Log("INFO", ConsoleColor.Cyan, $"Підключено до PostgreSQL. Прогріто записів у хеш-таблиці: {warmedRows}.");
         Log("SHIFT", ConsoleColor.Blue, $"Активна зміна #{activeShift.Id}: {activeShift.Name}");
         PrintHelp();
@@ -72,10 +72,10 @@ internal sealed class KpiPostgresCli
 
     private async Task<bool> HandleCommandAsync(string input)
     {
-        var parts = input.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        var cmd = parts[0].ToLowerInvariant();
+        var commandTokens = input.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var commandName = commandTokens[0].ToLowerInvariant();
 
-        switch (cmd)
+        switch (commandName)
         {
             case "exit":
             case "quit":
@@ -87,19 +87,19 @@ internal sealed class KpiPostgresCli
                 return false;
 
             case "add-worker":
-                await HandleAddWorkerAsync(parts);
+                await HandleAddWorkerAsync(commandTokens);
                 return false;
 
             case "add-op":
-                await HandleAddOperationAsync(parts);
+                await HandleAddOperationAsync(commandTokens);
                 return false;
 
             case "scan":
-                await HandleScanAsync(parts);
+                await HandleScanAsync(commandTokens);
                 return false;
 
             case "board":
-                await HandleBoardAsync(parts);
+                await HandleBoardAsync(commandTokens);
                 return false;
 
             case "workers":
@@ -123,7 +123,7 @@ internal sealed class KpiPostgresCli
                 return false;
 
             case "set-price":
-                await HandleSetPriceAsync(parts);
+                await HandleSetPriceAsync(commandTokens);
                 return false;
 
             case "shift-next":
@@ -131,21 +131,21 @@ internal sealed class KpiPostgresCli
                 return false;
 
             default:
-                Log("ERR", ConsoleColor.Red, $"Невідома команда '{parts[0]}'. Введіть 'help'.");
+                Log("ERR", ConsoleColor.Red, $"Невідома команда '{commandTokens[0]}'. Введіть 'help'.");
                 return false;
         }
     }
 
-    private async Task HandleAddWorkerAsync(string[] parts)
+    private async Task HandleAddWorkerAsync(string[] commandTokens)
     {
-        if (parts.Length < 3)
+        if (commandTokens.Length < 3)
         {
             Log("ERR", ConsoleColor.Red, "Формат: add-worker <бейдж> <ПІБ>");
             return;
         }
 
-        var badge = parts[1].Trim().ToUpperInvariant();
-        var fullName = string.Join(' ', parts.Skip(2));
+        var badge = commandTokens[1].Trim().ToUpperInvariant();
+        var fullName = string.Join(' ', commandTokens.Skip(2));
 
         try
         {
@@ -153,66 +153,66 @@ internal sealed class KpiPostgresCli
             var employee = await _repository.AddEmployeeAsync(badge, fullName, activeShift.Id);
             Log("EMP+", ConsoleColor.Green, $"Збережено в БД робітника #{employee.Id}: {employee.BadgeCode} — {employee.FullName}");
         }
-        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        catch (PostgresException postgresException) when (postgresException.SqlState == PostgresErrorCodes.UniqueViolation)
         {
             Log("ERR", ConsoleColor.Red, $"Робітник із бейджем {badge} вже існує в БД.");
         }
     }
 
-    private async Task HandleAddOperationAsync(string[] parts)
+    private async Task HandleAddOperationAsync(string[] commandTokens)
     {
-        if (parts.Length < 5)
+        if (commandTokens.Length < 5)
         {
             Log("ERR", ConsoleColor.Red, "Формат: add-op <код> <норма/год> <вага_КПІ> <назва>");
             return;
         }
 
-        var code = parts[1].Trim().ToUpperInvariant();
-        if (!TryParseDecimal(parts[2], out var normPerHour) || normPerHour <= 0m)
+        var code = commandTokens[1].Trim().ToUpperInvariant();
+        if (!TryParseDecimal(commandTokens[2], out var normPerHour) || normPerHour <= 0m)
         {
             Log("ERR", ConsoleColor.Red, "Невірна норма за годину.");
             return;
         }
 
-        if (!TryParseDecimal(parts[3], out var kpiWeight) || kpiWeight <= 0m)
+        if (!TryParseDecimal(commandTokens[3], out var kpiWeight) || kpiWeight <= 0m)
         {
             Log("ERR", ConsoleColor.Red, "Невірний коефіцієнт КПІ.");
             return;
         }
 
-        var name = string.Join(' ', parts.Skip(4));
+        var name = string.Join(' ', commandTokens.Skip(4));
 
         try
         {
-            var op = await _repository.AddOperationAsync(code, name, normPerHour, kpiWeight);
-            Log("OP+", ConsoleColor.Magenta, $"Додано в БД операцію #{op.Id}: {op.Code} ({op.Name}) | норма {op.NormPerHour}/год | вага {op.KpiWeight}");
+            var operation = await _repository.AddOperationAsync(code, name, normPerHour, kpiWeight);
+            Log("OP+", ConsoleColor.Magenta, $"Додано в БД операцію #{operation.Id}: {operation.Code} ({operation.Name}) | норма {operation.NormPerHour}/год | вага {operation.KpiWeight}");
         }
-        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        catch (PostgresException postgresException) when (postgresException.SqlState == PostgresErrorCodes.UniqueViolation)
         {
             Log("ERR", ConsoleColor.Red, $"Операція {code} вже існує в БД.");
         }
     }
 
-    private async Task HandleScanAsync(string[] parts)
+    private async Task HandleScanAsync(string[] commandTokens)
     {
-        if (parts.Length < 4)
+        if (commandTokens.Length < 4)
         {
             Log("ERR", ConsoleColor.Red, "Формат: scan <бейдж> <код_операції> <QR_палети> [брак]");
             return;
         }
 
-        var badge = parts[1].Trim().ToUpperInvariant();
-        var opCode = parts[2].Trim().ToUpperInvariant();
-        var palletQr = parts[3].Trim().ToUpperInvariant();
+        var badge = commandTokens[1].Trim().ToUpperInvariant();
+        var operationCode = commandTokens[2].Trim().ToUpperInvariant();
+        var palletQr = commandTokens[3].Trim().ToUpperInvariant();
         var defectQty = 0m;
 
-        if (parts.Length >= 5 && (!TryParseDecimal(parts[4], out defectQty) || defectQty < 0m))
+        if (commandTokens.Length >= 5 && (!TryParseDecimal(commandTokens[4], out defectQty) || defectQty < 0m))
         {
             Log("ERR", ConsoleColor.Red, "Невірна кількість браку.");
             return;
         }
 
-        var outcome = await _engine.RecordPalletScanAsync(badge, opCode, palletQr, defectQty);
+        var outcome = await _engine.RecordPalletScanAsync(badge, operationCode, palletQr, defectQty);
         if (!outcome.Success)
         {
             Log("ERR", ConsoleColor.Red, $"[{outcome.ErrorCode}] {outcome.ErrorMessage}");
@@ -221,8 +221,8 @@ internal sealed class KpiPostgresCli
 
         var stats = outcome.UpdatedStats!;
         var kpi = outcome.Kpi!;
-        Log("SCAN", ConsoleColor.Cyan, $"{badge} -> {opCode} | палета {palletQr} (брак {defectQty}) | палет у зміні: {stats.PalletsCount}");
-        Log("KPI", ConsoleColor.Yellow, $"{badge}/{opCode}: всього {stats.GoodQty} шт. (брак {stats.DefectQty}) | темп {kpi.ExecutionRate:P0} | якість {kpi.QualityFactor:P0} | KPI = {kpi.Score}");
+        Log("SCAN", ConsoleColor.Cyan, $"{badge} -> {operationCode} | палета {palletQr} (брак {defectQty}) | палет у зміні: {stats.PalletsCount}");
+        Log("KPI", ConsoleColor.Yellow, $"{badge}/{operationCode}: всього {stats.GoodQty} шт. (брак {stats.DefectQty}) | темп {kpi.ExecutionRate:P0} | якість {kpi.QualityFactor:P0} | KPI = {kpi.Score}");
 
         if (outcome.Sale is { } sale)
         {
@@ -230,24 +230,24 @@ internal sealed class KpiPostgresCli
         }
     }
 
-    private async Task HandleBoardAsync(string[] parts)
+    private async Task HandleBoardAsync(string[] commandTokens)
     {
         var shift = await _repository.GetActiveShiftAsync();
-        var employees = (await _repository.GetEmployeesAsync()).ToDictionary(e => e.Id);
-        var operations = (await _repository.GetOperationsAsync()).ToDictionary(o => o.Id);
+        var employees = (await _repository.GetEmployeesAsync()).ToDictionary(employee => employee.Id);
+        var operations = (await _repository.GetOperationsAsync()).ToDictionary(operation => operation.Id);
         var hoursWorked = Math.Max(1m, (decimal)(DateTimeOffset.UtcNow - shift.StartedAt).TotalHours);
 
-        if (parts.Length >= 2)
+        if (commandTokens.Length >= 2)
         {
-            var badge = parts[1].Trim().ToUpperInvariant();
-            var emp = await _repository.GetEmployeeByBadgeAsync(badge);
-            if (emp is null)
+            var badge = commandTokens[1].Trim().ToUpperInvariant();
+            var employee = await _repository.GetEmployeeByBadgeAsync(badge);
+            if (employee is null)
             {
                 Log("ERR", ConsoleColor.Red, $"Робітника {badge} не знайдено.");
                 return;
             }
 
-            PrintEmployeeStats(emp, _cache.GetEmployeeStats(emp.Id), operations, hoursWorked);
+            PrintEmployeeStats(employee, _cache.GetEmployeeStats(employee.Id), operations, hoursWorked);
             return;
         }
 
@@ -259,55 +259,55 @@ internal sealed class KpiPostgresCli
             return;
         }
 
-        foreach (var entry in snapshot.OrderBy(e => e.Key))
+        foreach (var entry in snapshot.OrderBy(entry => entry.Key))
         {
-            if (employees.TryGetValue(entry.Key, out var emp))
+            if (employees.TryGetValue(entry.Key, out var employee))
             {
-                PrintEmployeeStats(emp, entry.Value, operations, hoursWorked);
+                PrintEmployeeStats(employee, entry.Value, operations, hoursWorked);
             }
         }
     }
 
     private static void PrintEmployeeStats(
-        Employee emp,
+        Employee employee,
         IReadOnlyDictionary<int, OperationStats> statsByOperation,
         IReadOnlyDictionary<int, Operation> operations,
         decimal hoursWorked)
     {
-        Console.WriteLine($"  [{emp.BadgeCode}] {emp.FullName}:");
+        Console.WriteLine($"  [{employee.BadgeCode}] {employee.FullName}:");
         if (statsByOperation.Count == 0)
         {
             Console.WriteLine("    - немає даних");
             return;
         }
 
-        foreach (var opEntry in statsByOperation.OrderBy(e => e.Key))
+        foreach (var operationEntry in statsByOperation.OrderBy(operationEntry => operationEntry.Key))
         {
-            if (operations.TryGetValue(opEntry.Key, out var op))
+            if (operations.TryGetValue(operationEntry.Key, out var operation))
             {
-                var kpi = KpiCalculator.Calculate(opEntry.Value, op, hoursWorked);
-                Console.WriteLine($"    - {op.Code,-10} ({op.Name}): good={opEntry.Value.GoodQty}, defect={opEntry.Value.DefectQty}, pallets={opEntry.Value.PalletsCount}, KPI={kpi.Score}");
+                var kpi = KpiCalculator.Calculate(operationEntry.Value, operation, hoursWorked);
+                Console.WriteLine($"    - {operation.Code,-10} ({operation.Name}): good={operationEntry.Value.GoodQty}, defect={operationEntry.Value.DefectQty}, pallets={operationEntry.Value.PalletsCount}, KPI={kpi.Score}");
             }
         }
     }
 
     private async Task HandleWorkersAsync()
     {
-        var workers = await _repository.GetEmployeesAsync();
-        Log("INFO", ConsoleColor.Cyan, $"Робітники ({workers.Count}):");
-        foreach (var w in workers)
+        var employees = await _repository.GetEmployeesAsync();
+        Log("INFO", ConsoleColor.Cyan, $"Робітники ({employees.Count}):");
+        foreach (var employee in employees)
         {
-            Console.WriteLine($"  #{w.Id,-2} {w.BadgeCode,-8} {w.FullName,-24} | зміна #{w.DefaultShiftId} | {w.RoleTitle}");
+            Console.WriteLine($"  #{employee.Id,-2} {employee.BadgeCode,-8} {employee.FullName,-24} | зміна #{employee.DefaultShiftId} | {employee.RoleTitle}");
         }
     }
 
     private async Task HandleOperationsAsync()
     {
-        var ops = await _repository.GetOperationsAsync();
-        Log("INFO", ConsoleColor.Cyan, $"Операції ({ops.Count}):");
-        foreach (var op in ops)
+        var operations = await _repository.GetOperationsAsync();
+        Log("INFO", ConsoleColor.Cyan, $"Операції ({operations.Count}):");
+        foreach (var operation in operations)
         {
-            Console.WriteLine($"  #{op.Id,-2} {op.Code,-10} {op.Name,-30} | норма={op.NormPerHour}/год | вага={op.KpiWeight}");
+            Console.WriteLine($"  #{operation.Id,-2} {operation.Code,-10} {operation.Name,-30} | норма={operation.NormPerHour}/год | вага={operation.KpiWeight}");
         }
     }
 
@@ -315,9 +315,9 @@ internal sealed class KpiPostgresCli
     {
         var pallets = await _repository.GetPalletsAsync();
         Log("INFO", ConsoleColor.Cyan, $"Палети ({pallets.Count}):");
-        foreach (var p in pallets)
+        foreach (var pallet in pallets)
         {
-            Console.WriteLine($"  #{p.Id,-2} {p.QrCode,-14} product=#{p.ProductId} | qty={p.PlannedQty,-5} | status={p.Status}");
+            Console.WriteLine($"  #{pallet.Id,-2} {pallet.QrCode,-14} product=#{pallet.ProductId} | qty={pallet.PlannedQty,-5} | status={pallet.Status}");
         }
     }
 
@@ -325,9 +325,9 @@ internal sealed class KpiPostgresCli
     {
         var products = await _repository.GetProductsAsync();
         Log("INFO", ConsoleColor.Cyan, $"Продукти ({products.Count}):");
-        foreach (var pr in products)
+        foreach (var product in products)
         {
-            Console.WriteLine($"  #{pr.Id,-2} {pr.Sku,-12} {pr.Name,-24} | cost=${pr.UnitCost:F2} | price=${pr.SalePrice:F2}");
+            Console.WriteLine($"  #{product.Id,-2} {product.Sku,-12} {product.Name,-24} | cost=${product.UnitCost:F2} | price=${product.SalePrice:F2}");
         }
     }
 
@@ -341,33 +341,33 @@ internal sealed class KpiPostgresCli
         Log("SALE", ConsoleColor.Green, $"Загалом:   палет={totalSales.SoldPallets}, продано={totalSales.TotalUnitsSold} шт., виручка=${totalSales.TotalRevenue:F2}, прибуток=${totalSales.TotalProfit:F2}");
     }
 
-    private async Task HandleSetPriceAsync(string[] parts)
+    private async Task HandleSetPriceAsync(string[] commandTokens)
     {
-        if (parts.Length < 3 || !TryParseDecimal(parts[2], out var newPrice) || newPrice < 0m)
+        if (commandTokens.Length < 3 || !TryParseDecimal(commandTokens[2], out var newPrice) || newPrice < 0m)
         {
             Log("ERR", ConsoleColor.Red, "Формат: set-price <SKU> <ціна>");
             return;
         }
 
-        var updated = await _repository.UpdateProductPriceAsync(parts[1], newPrice);
-        if (updated is null)
+        var updatedProduct = await _repository.UpdateProductPriceAsync(commandTokens[1], newPrice);
+        if (updatedProduct is null)
         {
-            Log("ERR", ConsoleColor.Red, $"Продукт {parts[1]} не знайдено.");
+            Log("ERR", ConsoleColor.Red, $"Продукт {commandTokens[1]} не знайдено.");
             return;
         }
 
-        Log("INFO", ConsoleColor.Cyan, $"Оновлено ціну {updated.Sku} ({updated.Name}): ${updated.SalePrice:F2}");
+        Log("INFO", ConsoleColor.Cyan, $"Оновлено ціну {updatedProduct.Sku} ({updatedProduct.Name}): ${updatedProduct.SalePrice:F2}");
     }
 
     private async Task HandleShiftNextAsync()
     {
-        var next = await _engine.SwitchToNextShiftAsync();
-        Log("SHIFT", ConsoleColor.Blue, $"Перемкнуто на зміну #{next.Id}: {next.Name}. Хеш-таблицю в RAM очищено.");
+        var nextShift = await _engine.SwitchToNextShiftAsync();
+        Log("SHIFT", ConsoleColor.Blue, $"Перемкнуто на зміну #{nextShift.Id}: {nextShift.Name}. Хеш-таблицю в RAM очищено.");
     }
 
-    private static bool TryParseDecimal(string raw, out decimal value)
+    private static bool TryParseDecimal(string rawValue, out decimal value)
     {
-        var normalized = raw.Trim().Replace(',', '.');
+        var normalized = rawValue.Trim().Replace(',', '.');
         return decimal.TryParse(normalized, NumberStyles.Number, CultureInfo.InvariantCulture, out value);
     }
 

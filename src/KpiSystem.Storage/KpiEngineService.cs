@@ -14,10 +14,10 @@ public sealed class KpiEngineService
         _cache = cache;
     }
 
-    public async Task<Shift> WarmUpAsync(CancellationToken ct = default)
+    public async Task<Shift> WarmUpAsync(CancellationToken cancellationToken = default)
     {
-        var shift = await _repository.GetActiveShiftAsync(ct);
-        var rows = await _repository.GetShiftAggregatesAsync(shift.Id, ct);
+        var shift = await _repository.GetActiveShiftAsync(cancellationToken);
+        var rows = await _repository.GetShiftAggregatesAsync(shift.Id, cancellationToken);
         _cache.WarmUp(shift.Id, rows);
         return shift;
     }
@@ -28,27 +28,27 @@ public sealed class KpiEngineService
         string palletQr,
         decimal defectQty = 0m,
         decimal? overrideGoodQty = null,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         if (defectQty < 0m)
         {
             return new ScanOutcome(false, "INVALID_QTY", "Кількість браку не може бути від'ємною.", null, null, null);
         }
 
-        var shift = await _repository.GetActiveShiftAsync(ct);
-        var employee = await _repository.GetEmployeeByBadgeAsync(badgeCode, ct);
+        var shift = await _repository.GetActiveShiftAsync(cancellationToken);
+        var employee = await _repository.GetEmployeeByBadgeAsync(badgeCode, cancellationToken);
         if (employee is null || !employee.IsActive)
         {
             return new ScanOutcome(false, "NOT_FOUND", $"Робітника {badgeCode} не знайдено або він неактивний.", null, null, null);
         }
 
-        var operation = await _repository.GetOperationByCodeAsync(operationCode, ct);
+        var operation = await _repository.GetOperationByCodeAsync(operationCode, cancellationToken);
         if (operation is null || !operation.IsActive)
         {
             return new ScanOutcome(false, "NOT_FOUND", $"Операцію {operationCode} не знайдено або вона неактивна.", null, null, null);
         }
 
-        var pallet = await _repository.GetPalletByQrAsync(palletQr, ct);
+        var pallet = await _repository.GetPalletByQrAsync(palletQr, cancellationToken);
         if (pallet is null)
         {
             return new ScanOutcome(false, "NOT_FOUND", $"Палету {palletQr} не знайдено.", null, null, null);
@@ -71,7 +71,7 @@ public sealed class KpiEngineService
             return new ScanOutcome(false, "INVALID_QTY", "Кількість якісних виробів не може бути від'ємною.", null, null, null);
         }
 
-        var now = DateTimeOffset.UtcNow;
+        var scannedAtUtc = DateTimeOffset.UtcNow;
         long scanEventId;
         try
         {
@@ -82,10 +82,10 @@ public sealed class KpiEngineService
                 pallet.Id,
                 goodQty,
                 defectQty,
-                now,
-                ct);
+                scannedAtUtc,
+                cancellationToken);
         }
-        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        catch (PostgresException postgresException) when (postgresException.SqlState == PostgresErrorCodes.UniqueViolation)
         {
             return new ScanOutcome(
                 false,
@@ -96,22 +96,22 @@ public sealed class KpiEngineService
                 null);
         }
 
-        var updatedStats = _cache.ApplyScan(shift.Id, employee.Id, operation.Id, goodQty, defectQty, now);
-        var hoursWorked = Math.Max(1m, (decimal)(now - shift.StartedAt).TotalHours);
+        var updatedStats = _cache.ApplyScan(shift.Id, employee.Id, operation.Id, goodQty, defectQty, scannedAtUtc);
+        var hoursWorked = Math.Max(1m, (decimal)(scannedAtUtc - shift.StartedAt).TotalHours);
         var kpi = KpiCalculator.Calculate(updatedStats, operation, hoursWorked);
 
         SaleEntry? sale = null;
         if (operation.IsFinalSale)
         {
-            sale = await _repository.GetSaleByScanEventIdAsync(scanEventId, ct);
+            sale = await _repository.GetSaleByScanEventIdAsync(scanEventId, cancellationToken);
         }
 
         return new ScanOutcome(true, null, null, updatedStats, kpi, sale);
     }
 
-    public async Task<Shift> SwitchToNextShiftAsync(CancellationToken ct = default)
+    public async Task<Shift> SwitchToNextShiftAsync(CancellationToken cancellationToken = default)
     {
-        var nextShift = await _repository.SwitchToNextShiftAsync(ct);
+        var nextShift = await _repository.SwitchToNextShiftAsync(cancellationToken);
         _cache.ResetForShift(nextShift.Id);
         return nextShift;
     }

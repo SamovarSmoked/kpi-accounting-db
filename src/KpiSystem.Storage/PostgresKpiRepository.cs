@@ -7,22 +7,22 @@ namespace KpiSystem.Storage;
 
 public interface IKpiRepository
 {
-    Task<Shift> GetActiveShiftAsync(CancellationToken ct = default);
-    Task<Shift> SwitchToNextShiftAsync(CancellationToken ct = default);
-    Task<IReadOnlyList<Employee>> GetEmployeesAsync(CancellationToken ct = default);
-    Task<Employee?> GetEmployeeByBadgeAsync(string badgeCode, CancellationToken ct = default);
-    Task<Employee> AddEmployeeAsync(string badgeCode, string fullName, int? defaultShiftId, string roleTitle = "Оператор", CancellationToken ct = default);
-    Task<IReadOnlyList<Operation>> GetOperationsAsync(CancellationToken ct = default);
-    Task<Operation?> GetOperationByCodeAsync(string code, CancellationToken ct = default);
-    Task<Operation> AddOperationAsync(string code, string name, decimal normPerHour, decimal kpiWeight, bool isPacking = false, bool isFinalSale = false, CancellationToken ct = default);
-    Task<IReadOnlyList<Pallet>> GetPalletsAsync(CancellationToken ct = default);
-    Task<Pallet?> GetPalletByQrAsync(string qrCode, CancellationToken ct = default);
-    Task<IReadOnlyList<Product>> GetProductsAsync(CancellationToken ct = default);
-    Task<Product?> UpdateProductPriceAsync(string sku, decimal newSalePrice, CancellationToken ct = default);
-    Task<IReadOnlyList<ShiftBoardRow>> GetShiftAggregatesAsync(int shiftId, CancellationToken ct = default);
-    Task<long> InsertScanEventAsync(int shiftId, int employeeId, int operationId, int palletId, decimal goodQty, decimal defectQty, DateTimeOffset scannedAt, CancellationToken ct = default);
-    Task<SaleEntry?> GetSaleByScanEventIdAsync(long scanEventId, CancellationToken ct = default);
-    Task<SalesSummary> GetSalesSummaryAsync(int? shiftId = null, CancellationToken ct = default);
+    Task<Shift> GetActiveShiftAsync(CancellationToken cancellationToken = default);
+    Task<Shift> SwitchToNextShiftAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<Employee>> GetEmployeesAsync(CancellationToken cancellationToken = default);
+    Task<Employee?> GetEmployeeByBadgeAsync(string badgeCode, CancellationToken cancellationToken = default);
+    Task<Employee> AddEmployeeAsync(string badgeCode, string fullName, int? defaultShiftId, string roleTitle = "Оператор", CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<Operation>> GetOperationsAsync(CancellationToken cancellationToken = default);
+    Task<Operation?> GetOperationByCodeAsync(string code, CancellationToken cancellationToken = default);
+    Task<Operation> AddOperationAsync(string code, string name, decimal normPerHour, decimal kpiWeight, bool isPacking = false, bool isFinalSale = false, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<Pallet>> GetPalletsAsync(CancellationToken cancellationToken = default);
+    Task<Pallet?> GetPalletByQrAsync(string qrCode, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<Product>> GetProductsAsync(CancellationToken cancellationToken = default);
+    Task<Product?> UpdateProductPriceAsync(string sku, decimal newSalePrice, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<ShiftBoardRow>> GetShiftAggregatesAsync(int shiftId, CancellationToken cancellationToken = default);
+    Task<long> InsertScanEventAsync(int shiftId, int employeeId, int operationId, int palletId, decimal goodQty, decimal defectQty, DateTimeOffset scannedAt, CancellationToken cancellationToken = default);
+    Task<SaleEntry?> GetSaleByScanEventIdAsync(long scanEventId, CancellationToken cancellationToken = default);
+    Task<SalesSummary> GetSalesSummaryAsync(int? shiftId = null, CancellationToken cancellationToken = default);
 }
 
 public sealed class PostgresKpiRepository : IKpiRepository
@@ -40,7 +40,7 @@ public sealed class PostgresKpiRepository : IKpiRepository
         _connectionString = connectionString;
     }
 
-    public async Task<Shift> GetActiveShiftAsync(CancellationToken ct = default)
+    public async Task<Shift> GetActiveShiftAsync(CancellationToken cancellationToken = default)
     {
         const string sql = """
             SELECT
@@ -56,15 +56,15 @@ public sealed class PostgresKpiRepository : IKpiRepository
             LIMIT 1;
             """;
 
-        await using var conn = await OpenConnectionAsync(ct);
-        var shift = await conn.QuerySingleOrDefaultAsync<Shift>(new CommandDefinition(sql, cancellationToken: ct));
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        var shift = await connection.QuerySingleOrDefaultAsync<Shift>(new CommandDefinition(sql, cancellationToken: cancellationToken));
         return shift ?? throw new InvalidOperationException("No active shift found in database.");
     }
 
-    public async Task<Shift> SwitchToNextShiftAsync(CancellationToken ct = default)
+    public async Task<Shift> SwitchToNextShiftAsync(CancellationToken cancellationToken = default)
     {
-        await using var conn = await OpenConnectionAsync(ct);
-        await using var tx = await conn.BeginTransactionAsync(ct);
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
 
         const string currentSql = """
             SELECT
@@ -81,7 +81,8 @@ public sealed class PostgresKpiRepository : IKpiRepository
             FOR UPDATE;
             """;
 
-        var current = await conn.QuerySingleOrDefaultAsync<Shift>(new CommandDefinition(currentSql, transaction: tx, cancellationToken: ct))
+        var currentShift = await connection.QuerySingleOrDefaultAsync<Shift>(
+            new CommandDefinition(currentSql, transaction: transaction, cancellationToken: cancellationToken))
             ?? throw new InvalidOperationException("No active shift found to close.");
 
         const string closeSql = """
@@ -91,7 +92,8 @@ public sealed class PostgresKpiRepository : IKpiRepository
             WHERE id = @Id;
             """;
 
-        await conn.ExecuteAsync(new CommandDefinition(closeSql, new { current.Id }, transaction: tx, cancellationToken: ct));
+        await connection.ExecuteAsync(
+            new CommandDefinition(closeSql, new { currentShift.Id }, transaction: transaction, cancellationToken: cancellationToken));
 
         const string nextExistingSql = """
             SELECT
@@ -108,11 +110,11 @@ public sealed class PostgresKpiRepository : IKpiRepository
             FOR UPDATE;
             """;
 
-        var nextExisting = await conn.QuerySingleOrDefaultAsync<Shift>(
-            new CommandDefinition(nextExistingSql, new { CurrentOrder = current.ShiftOrder }, transaction: tx, cancellationToken: ct));
+        var nextExistingShift = await connection.QuerySingleOrDefaultAsync<Shift>(
+            new CommandDefinition(nextExistingSql, new { CurrentOrder = currentShift.ShiftOrder }, transaction: transaction, cancellationToken: cancellationToken));
 
-        Shift activated;
-        if (nextExisting is not null)
+        Shift activatedShift;
+        if (nextExistingShift is not null)
         {
             const string activateSql = """
                 UPDATE shifts
@@ -129,12 +131,12 @@ public sealed class PostgresKpiRepository : IKpiRepository
                     is_active AS IsActive;
                 """;
 
-            activated = await conn.QuerySingleAsync<Shift>(
-                new CommandDefinition(activateSql, new { nextExisting.Id }, transaction: tx, cancellationToken: ct));
+            activatedShift = await connection.QuerySingleAsync<Shift>(
+                new CommandDefinition(activateSql, new { nextExistingShift.Id }, transaction: transaction, cancellationToken: cancellationToken));
         }
         else
         {
-            var nextOrder = current.ShiftOrder + 1;
+            var nextOrder = currentShift.ShiftOrder + 1;
             const string insertShiftSql = """
                 INSERT INTO shifts (shift_order, name, started_at, ended_at, is_active)
                 VALUES (@ShiftOrder, @Name, NOW(), NULL, TRUE)
@@ -147,15 +149,15 @@ public sealed class PostgresKpiRepository : IKpiRepository
                     is_active AS IsActive;
                 """;
 
-            activated = await conn.QuerySingleAsync<Shift>(
-                new CommandDefinition(insertShiftSql, new { ShiftOrder = nextOrder, Name = $"Зміна {nextOrder}" }, transaction: tx, cancellationToken: ct));
+            activatedShift = await connection.QuerySingleAsync<Shift>(
+                new CommandDefinition(insertShiftSql, new { ShiftOrder = nextOrder, Name = $"Зміна {nextOrder}" }, transaction: transaction, cancellationToken: cancellationToken));
         }
 
-        await tx.CommitAsync(ct);
-        return activated;
+        await transaction.CommitAsync(cancellationToken);
+        return activatedShift;
     }
 
-    public async Task<IReadOnlyList<Employee>> GetEmployeesAsync(CancellationToken ct = default)
+    public async Task<IReadOnlyList<Employee>> GetEmployeesAsync(CancellationToken cancellationToken = default)
     {
         const string sql = """
             SELECT
@@ -169,12 +171,12 @@ public sealed class PostgresKpiRepository : IKpiRepository
             ORDER BY id;
             """;
 
-        await using var conn = await OpenConnectionAsync(ct);
-        var rows = await conn.QueryAsync<Employee>(new CommandDefinition(sql, cancellationToken: ct));
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        var rows = await connection.QueryAsync<Employee>(new CommandDefinition(sql, cancellationToken: cancellationToken));
         return rows.AsList();
     }
 
-    public async Task<Employee?> GetEmployeeByBadgeAsync(string badgeCode, CancellationToken ct = default)
+    public async Task<Employee?> GetEmployeeByBadgeAsync(string badgeCode, CancellationToken cancellationToken = default)
     {
         const string sql = """
             SELECT
@@ -189,9 +191,9 @@ public sealed class PostgresKpiRepository : IKpiRepository
             LIMIT 1;
             """;
 
-        await using var conn = await OpenConnectionAsync(ct);
-        return await conn.QuerySingleOrDefaultAsync<Employee>(
-            new CommandDefinition(sql, new { BadgeCode = badgeCode.Trim() }, cancellationToken: ct));
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleOrDefaultAsync<Employee>(
+            new CommandDefinition(sql, new { BadgeCode = badgeCode.Trim() }, cancellationToken: cancellationToken));
     }
 
     public async Task<Employee> AddEmployeeAsync(
@@ -199,7 +201,7 @@ public sealed class PostgresKpiRepository : IKpiRepository
         string fullName,
         int? defaultShiftId,
         string roleTitle = "Оператор",
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         const string sql = """
             INSERT INTO employees (full_name, badge_code, default_shift_id, role_title)
@@ -213,8 +215,8 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 is_active AS IsActive;
             """;
 
-        await using var conn = await OpenConnectionAsync(ct);
-        return await conn.QuerySingleAsync<Employee>(new CommandDefinition(
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleAsync<Employee>(new CommandDefinition(
             sql,
             new
             {
@@ -223,10 +225,10 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 DefaultShiftId = defaultShiftId,
                 RoleTitle = roleTitle
             },
-            cancellationToken: ct));
+            cancellationToken: cancellationToken));
     }
 
-    public async Task<IReadOnlyList<Operation>> GetOperationsAsync(CancellationToken ct = default)
+    public async Task<IReadOnlyList<Operation>> GetOperationsAsync(CancellationToken cancellationToken = default)
     {
         const string sql = """
             SELECT
@@ -244,12 +246,12 @@ public sealed class PostgresKpiRepository : IKpiRepository
             ORDER BY sequence_order, id;
             """;
 
-        await using var conn = await OpenConnectionAsync(ct);
-        var rows = await conn.QueryAsync<Operation>(new CommandDefinition(sql, cancellationToken: ct));
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        var rows = await connection.QueryAsync<Operation>(new CommandDefinition(sql, cancellationToken: cancellationToken));
         return rows.AsList();
     }
 
-    public async Task<Operation?> GetOperationByCodeAsync(string code, CancellationToken ct = default)
+    public async Task<Operation?> GetOperationByCodeAsync(string code, CancellationToken cancellationToken = default)
     {
         const string sql = """
             SELECT
@@ -268,9 +270,9 @@ public sealed class PostgresKpiRepository : IKpiRepository
             LIMIT 1;
             """;
 
-        await using var conn = await OpenConnectionAsync(ct);
-        return await conn.QuerySingleOrDefaultAsync<Operation>(
-            new CommandDefinition(sql, new { Code = code.Trim() }, cancellationToken: ct));
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleOrDefaultAsync<Operation>(
+            new CommandDefinition(sql, new { Code = code.Trim() }, cancellationToken: cancellationToken));
     }
 
     public async Task<Operation> AddOperationAsync(
@@ -280,7 +282,7 @@ public sealed class PostgresKpiRepository : IKpiRepository
         decimal kpiWeight,
         bool isPacking = false,
         bool isFinalSale = false,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         const string sql = """
             INSERT INTO operations (code, name, sequence_order, norm_per_hour, kpi_weight, is_packing, is_final_sale)
@@ -306,8 +308,8 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 is_active AS IsActive;
             """;
 
-        await using var conn = await OpenConnectionAsync(ct);
-        return await conn.QuerySingleAsync<Operation>(new CommandDefinition(
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleAsync<Operation>(new CommandDefinition(
             sql,
             new
             {
@@ -318,10 +320,10 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 IsPacking = isPacking,
                 IsFinalSale = isFinalSale
             },
-            cancellationToken: ct));
+            cancellationToken: cancellationToken));
     }
 
-    public async Task<IReadOnlyList<Pallet>> GetPalletsAsync(CancellationToken ct = default)
+    public async Task<IReadOnlyList<Pallet>> GetPalletsAsync(CancellationToken cancellationToken = default)
     {
         const string sql = """
             SELECT
@@ -334,12 +336,12 @@ public sealed class PostgresKpiRepository : IKpiRepository
             ORDER BY id;
             """;
 
-        await using var conn = await OpenConnectionAsync(ct);
-        var rows = await conn.QueryAsync<Pallet>(new CommandDefinition(sql, cancellationToken: ct));
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        var rows = await connection.QueryAsync<Pallet>(new CommandDefinition(sql, cancellationToken: cancellationToken));
         return rows.AsList();
     }
 
-    public async Task<Pallet?> GetPalletByQrAsync(string qrCode, CancellationToken ct = default)
+    public async Task<Pallet?> GetPalletByQrAsync(string qrCode, CancellationToken cancellationToken = default)
     {
         const string sql = """
             SELECT
@@ -353,12 +355,12 @@ public sealed class PostgresKpiRepository : IKpiRepository
             LIMIT 1;
             """;
 
-        await using var conn = await OpenConnectionAsync(ct);
-        return await conn.QuerySingleOrDefaultAsync<Pallet>(
-            new CommandDefinition(sql, new { QrCode = qrCode.Trim() }, cancellationToken: ct));
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleOrDefaultAsync<Pallet>(
+            new CommandDefinition(sql, new { QrCode = qrCode.Trim() }, cancellationToken: cancellationToken));
     }
 
-    public async Task<IReadOnlyList<Product>> GetProductsAsync(CancellationToken ct = default)
+    public async Task<IReadOnlyList<Product>> GetProductsAsync(CancellationToken cancellationToken = default)
     {
         const string sql = """
             SELECT
@@ -371,12 +373,12 @@ public sealed class PostgresKpiRepository : IKpiRepository
             ORDER BY id;
             """;
 
-        await using var conn = await OpenConnectionAsync(ct);
-        var rows = await conn.QueryAsync<Product>(new CommandDefinition(sql, cancellationToken: ct));
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        var rows = await connection.QueryAsync<Product>(new CommandDefinition(sql, cancellationToken: cancellationToken));
         return rows.AsList();
     }
 
-    public async Task<Product?> UpdateProductPriceAsync(string sku, decimal newSalePrice, CancellationToken ct = default)
+    public async Task<Product?> UpdateProductPriceAsync(string sku, decimal newSalePrice, CancellationToken cancellationToken = default)
     {
         if (newSalePrice < 0m)
         {
@@ -395,12 +397,12 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 sale_price AS SalePrice;
             """;
 
-        await using var conn = await OpenConnectionAsync(ct);
-        return await conn.QuerySingleOrDefaultAsync<Product>(
-            new CommandDefinition(sql, new { Sku = sku.Trim(), NewSalePrice = newSalePrice }, cancellationToken: ct));
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleOrDefaultAsync<Product>(
+            new CommandDefinition(sql, new { Sku = sku.Trim(), NewSalePrice = newSalePrice }, cancellationToken: cancellationToken));
     }
 
-    public async Task<IReadOnlyList<ShiftBoardRow>> GetShiftAggregatesAsync(int shiftId, CancellationToken ct = default)
+    public async Task<IReadOnlyList<ShiftBoardRow>> GetShiftAggregatesAsync(int shiftId, CancellationToken cancellationToken = default)
     {
         const string sql = """
             SELECT
@@ -415,9 +417,9 @@ public sealed class PostgresKpiRepository : IKpiRepository
             GROUP BY employee_id, operation_id;
             """;
 
-        await using var conn = await OpenConnectionAsync(ct);
-        var rows = await conn.QueryAsync<ShiftBoardRow>(
-            new CommandDefinition(sql, new { ShiftId = shiftId }, cancellationToken: ct));
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        var rows = await connection.QueryAsync<ShiftBoardRow>(
+            new CommandDefinition(sql, new { ShiftId = shiftId }, cancellationToken: cancellationToken));
         return rows.AsList();
     }
 
@@ -429,7 +431,7 @@ public sealed class PostgresKpiRepository : IKpiRepository
         decimal goodQty,
         decimal defectQty,
         DateTimeOffset scannedAt,
-        CancellationToken ct = default)
+        CancellationToken cancellationToken = default)
     {
         const string sql = """
             INSERT INTO scan_events (shift_id, employee_id, operation_id, pallet_id, good_qty, defect_qty, event_type, scanned_at)
@@ -437,8 +439,8 @@ public sealed class PostgresKpiRepository : IKpiRepository
             RETURNING id;
             """;
 
-        await using var conn = await OpenConnectionAsync(ct);
-        return await conn.ExecuteScalarAsync<long>(new CommandDefinition(
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.ExecuteScalarAsync<long>(new CommandDefinition(
             sql,
             new
             {
@@ -450,10 +452,10 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 DefectQty = defectQty,
                 ScannedAt = scannedAt.UtcDateTime
             },
-            cancellationToken: ct));
+            cancellationToken: cancellationToken));
     }
 
-    public async Task<SaleEntry?> GetSaleByScanEventIdAsync(long scanEventId, CancellationToken ct = default)
+    public async Task<SaleEntry?> GetSaleByScanEventIdAsync(long scanEventId, CancellationToken cancellationToken = default)
     {
         const string sql = """
             SELECT
@@ -473,12 +475,12 @@ public sealed class PostgresKpiRepository : IKpiRepository
             LIMIT 1;
             """;
 
-        await using var conn = await OpenConnectionAsync(ct);
-        return await conn.QuerySingleOrDefaultAsync<SaleEntry>(
-            new CommandDefinition(sql, new { ScanEventId = scanEventId }, cancellationToken: ct));
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleOrDefaultAsync<SaleEntry>(
+            new CommandDefinition(sql, new { ScanEventId = scanEventId }, cancellationToken: cancellationToken));
     }
 
-    public async Task<SalesSummary> GetSalesSummaryAsync(int? shiftId = null, CancellationToken ct = default)
+    public async Task<SalesSummary> GetSalesSummaryAsync(int? shiftId = null, CancellationToken cancellationToken = default)
     {
         const string sql = """
             SELECT
@@ -490,16 +492,16 @@ public sealed class PostgresKpiRepository : IKpiRepository
             WHERE (@ShiftId IS NULL OR shift_id = @ShiftId);
             """;
 
-        await using var conn = await OpenConnectionAsync(ct);
-        return await conn.QuerySingleAsync<SalesSummary>(
-            new CommandDefinition(sql, new { ShiftId = shiftId }, cancellationToken: ct));
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleAsync<SalesSummary>(
+            new CommandDefinition(sql, new { ShiftId = shiftId }, cancellationToken: cancellationToken));
     }
 
-    private async Task<NpgsqlConnection> OpenConnectionAsync(CancellationToken ct)
+    private async Task<NpgsqlConnection> OpenConnectionAsync(CancellationToken cancellationToken)
     {
-        var conn = new NpgsqlConnection(_connectionString);
-        await conn.OpenAsync(ct);
-        return conn;
+        var connection = new NpgsqlConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+        return connection;
     }
 
     private sealed class UtcDateTimeOffsetHandler : SqlMapper.TypeHandler<DateTimeOffset>
@@ -513,8 +515,8 @@ public sealed class PostgresKpiRepository : IKpiRepository
         {
             return value switch
             {
-                DateTimeOffset dto => dto,
-                DateTime dt => new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc)),
+                DateTimeOffset dateTimeOffset => dateTimeOffset,
+                DateTime dateTime => new DateTimeOffset(DateTime.SpecifyKind(dateTime, DateTimeKind.Utc)),
                 _ => throw new InvalidCastException($"Cannot convert {value.GetType()} to DateTimeOffset.")
             };
         }
