@@ -1,0 +1,23 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: kpi-system-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: kpi_system
+      POSTGRES_USER: kpi_user
+      POSTGRES_PASSWORD: kpi_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - kpi_pgdata:/var/lib/postgresql/data
+      - ./db/01_init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+      - ./db/02_seed.sql:/docker-entrypoint-initdb.d/02_seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kpi_user -d kpi_system"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  kpi_pgdata:
