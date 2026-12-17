@@ -18,6 +18,7 @@ updated: 2026-12-17
 - [x] **PostgreSQL + прогрів + інтеграційні тести:** `PostgresKpiRepository`, `KpiEngineService` (`WarmUpAsync`, дубль `23505`, `packed -> OP-SOLD -> sales_ledger`), 6 тестів на `Testcontainers.PostgreSql`.
 - [x] **Контекст і правила:** створено Obsidian-павутину `context-vault/`, зафіксовано правила в [[RULES]] і синхронізовано з `PROJECT_CONTEXT.md` / `PROJECT_STATUS.md`.
 - [x] **Модулі Ingestion та Api:** `KpiSystem.Ingestion` (`SlidingWindowPaceLimiter`, `ScanIngestionService`) та `KpiSystem.Api` (Minimal API + SignalR `KpiBoardHub` + тестовий QR/Live UI) ([[Modules_and_Event_Flow]]).
+- [x] **Універсальне пакування (без прямого деплою):** multi-stage `Dockerfile` + `.dockerignore` + GitHub Actions CI (`.github/workflows/ci.yml`), ізольовані межі інтеграції (`IKpiRepository` + подальший Transactional Outbox) для легкого підключення до БД компаній.
 - [ ] **Модуль Analytics:** `KpiSystem.Analytics` (агрегація по часових слотах, детектор аномалій) ([[Modules_and_Event_Flow]]).
 
 ## Етап 2: Real-Time, Антифрод та Формули (v0.2)
