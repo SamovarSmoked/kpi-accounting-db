@@ -5,6 +5,7 @@
     <Project Path="src/KpiSystem.Storage/KpiSystem.Storage.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/KpiSystem.IntegrationTests/KpiSystem.IntegrationTests.csproj" />
     <Project Path="tests/KpiSystem.UnitTests/KpiSystem.UnitTests.csproj" />
   </Folder>
 </Solution>

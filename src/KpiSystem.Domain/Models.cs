@@ -60,3 +60,30 @@ public sealed record KpiResult(
     decimal ExecutionRate,
     decimal QualityFactor,
     decimal Score);
+
+public sealed record SaleEntry(
+    long Id,
+    long ScanEventId,
+    int PalletId,
+    int ProductId,
+    int ShiftId,
+    decimal SoldQty,
+    decimal UnitCost,
+    decimal UnitPrice,
+    decimal Revenue,
+    decimal Profit,
+    DateTimeOffset SoldAt);
+
+public sealed record SalesSummary(
+    int SoldPallets,
+    decimal TotalUnitsSold,
+    decimal TotalRevenue,
+    decimal TotalProfit);
+
+public sealed record ScanOutcome(
+    bool Success,
+    string? ErrorCode,
+    string? ErrorMessage,
+    OperationStats? UpdatedStats,
+    KpiResult? Kpi,
+    SaleEntry? Sale);

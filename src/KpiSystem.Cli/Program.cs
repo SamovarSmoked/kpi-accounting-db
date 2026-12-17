@@ -1,36 +1,51 @@
-﻿using System.Collections.Concurrent;
-using System.Globalization;
+﻿using System.Globalization;
 using System.Text;
 using KpiSystem.Domain;
 using KpiSystem.Storage;
+using Npgsql;
 
 Console.OutputEncoding = Encoding.UTF8;
 Console.InputEncoding = Encoding.UTF8;
 
-var runtime = new KpiConsoleRuntime();
-runtime.Run();
+var connectionString = Environment.GetEnvironmentVariable("KPI_DB_CONNECTION")
+    ?? "Host=localhost;Port=5432;Database=kpi_system;Username=kpi_user;Password=kpi_password";
 
-internal sealed class KpiConsoleRuntime
+var repository = new PostgresKpiRepository(connectionString);
+var cache = new ShiftBoardCache(1);
+var engine = new KpiEngineService(repository, cache);
+
+var cli = new KpiPostgresCli(repository, cache, engine);
+await cli.RunAsync();
+
+internal sealed class KpiPostgresCli
 {
-    private readonly ShiftBoardCache _cache = new(1);
-    private readonly ConcurrentDictionary<string, Employee> _employeesByBadge = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<int, Employee> _employeesById = new();
-    private readonly ConcurrentDictionary<string, Operation> _operationsByCode = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<int, Operation> _operationsById = new();
-    private readonly List<Shift> _shifts = [];
-    private int _nextEmployeeId = 1;
-    private int _nextOperationId = 1;
-    private int _activeShiftIndex;
+    private readonly IKpiRepository _repository;
+    private readonly IShiftBoardCache _cache;
+    private readonly KpiEngineService _engine;
 
-    public KpiConsoleRuntime()
+    public KpiPostgresCli(IKpiRepository repository, IShiftBoardCache cache, KpiEngineService engine)
     {
-        SeedInitialData();
+        _repository = repository;
+        _cache = cache;
+        _engine = engine;
     }
 
-    public void Run()
+    public async Task RunAsync()
     {
-        Log("INFO", ConsoleColor.Cyan, "KPI System Live Console запущено (режим in-memory MVP).");
-        Log("SHIFT", ConsoleColor.Blue, $"Активна зміна #{CurrentShift.Id}: {CurrentShift.Name}");
+        Shift activeShift;
+        try
+        {
+            activeShift = await _engine.WarmUpAsync();
+        }
+        catch (Exception ex)
+        {
+            Log("ERR", ConsoleColor.Red, $"Не вдалося підключитись до PostgreSQL: {ex.Message}");
+            return;
+        }
+
+        var warmedRows = _cache.GetBoardSnapshot().Sum(e => e.Value.Count);
+        Log("INFO", ConsoleColor.Cyan, $"Підключено до PostgreSQL. Прогріто записів у хеш-таблиці: {warmedRows}.");
+        Log("SHIFT", ConsoleColor.Blue, $"Активна зміна #{activeShift.Id}: {activeShift.Name}");
         PrintHelp();
 
         while (true)
@@ -48,32 +63,14 @@ internal sealed class KpiConsoleRuntime
                 continue;
             }
 
-            if (HandleCommand(trimmed))
+            if (await HandleCommandAsync(trimmed))
             {
                 break;
             }
         }
     }
 
-    private Shift CurrentShift => _shifts[_activeShiftIndex];
-
-    private void SeedInitialData()
-    {
-        var now = DateTimeOffset.UtcNow;
-        _shifts.Add(new Shift(1, 1, "Зміна 1 (Денна 08:00-16:00)", now, null, true));
-        _shifts.Add(new Shift(2, 2, "Зміна 2 (Вечірня 16:00-00:00)", now.AddHours(8), null, false));
-
-        AddOperationInternal("OP-PCB", 20m, 1.30m, "Монтаж плати (SMT)");
-        AddOperationInternal("OP-COOL", 25m, 1.15m, "Збірка охолодження і корпусу");
-        AddOperationInternal("OP-FLASH", 18m, 1.40m, "Прошивка BIOS і стрес-тест");
-        AddOperationInternal("OP-PACK", 40m, 1.00m, "Пакування та пломбування", isPacking: true);
-        AddOperationInternal("OP-SOLD", 60m, 1.00m, "ПРОДАНО (Відвантаження)", isFinalSale: true);
-
-        AddWorkerInternal("EMP-101", "Олександр Коваленко");
-        AddWorkerInternal("EMP-102", "Дмитро Бондаренко");
-    }
-
-    private bool HandleCommand(string input)
+    private async Task<bool> HandleCommandAsync(string input)
     {
         var parts = input.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var cmd = parts[0].ToLowerInvariant();
@@ -90,40 +87,56 @@ internal sealed class KpiConsoleRuntime
                 return false;
 
             case "add-worker":
-                HandleAddWorker(parts);
+                await HandleAddWorkerAsync(parts);
                 return false;
 
             case "add-op":
-                HandleAddOperation(parts);
+                await HandleAddOperationAsync(parts);
                 return false;
 
             case "scan":
-                HandleScan(parts);
+                await HandleScanAsync(parts);
                 return false;
 
             case "board":
-                HandleBoard(parts);
+                await HandleBoardAsync(parts);
                 return false;
 
             case "workers":
-                HandleListWorkers();
+                await HandleWorkersAsync();
                 return false;
 
             case "ops":
-                HandleListOperations();
+                await HandleOperationsAsync();
+                return false;
+
+            case "pallets":
+                await HandlePalletsAsync();
+                return false;
+
+            case "products":
+                await HandleProductsAsync();
+                return false;
+
+            case "sales":
+                await HandleSalesAsync();
+                return false;
+
+            case "set-price":
+                await HandleSetPriceAsync(parts);
                 return false;
 
             case "shift-next":
-                HandleNextShift();
+                await HandleShiftNextAsync();
                 return false;
 
             default:
-                Log("ERR", ConsoleColor.Red, $"Невідома команда '{parts[0]}'. Введіть 'help' для списку команд.");
+                Log("ERR", ConsoleColor.Red, $"Невідома команда '{parts[0]}'. Введіть 'help'.");
                 return false;
         }
     }
 
-    private void HandleAddWorker(string[] parts)
+    private async Task HandleAddWorkerAsync(string[] parts)
     {
         if (parts.Length < 3)
         {
@@ -132,112 +145,114 @@ internal sealed class KpiConsoleRuntime
         }
 
         var badge = parts[1].Trim().ToUpperInvariant();
-        if (_employeesByBadge.ContainsKey(badge))
-        {
-            Log("ERR", ConsoleColor.Red, $"Робітник із бейджем {badge} вже існує.");
-            return;
-        }
-
         var fullName = string.Join(' ', parts.Skip(2));
-        var worker = AddWorkerInternal(badge, fullName);
-        Log("EMP+", ConsoleColor.Green, $"Додано робітника #{worker.Id}: {worker.BadgeCode} — {worker.FullName}");
+
+        try
+        {
+            var activeShift = await _repository.GetActiveShiftAsync();
+            var employee = await _repository.AddEmployeeAsync(badge, fullName, activeShift.Id);
+            Log("EMP+", ConsoleColor.Green, $"Збережено в БД робітника #{employee.Id}: {employee.BadgeCode} — {employee.FullName}");
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            Log("ERR", ConsoleColor.Red, $"Робітник із бейджем {badge} вже існує в БД.");
+        }
     }
 
-    private void HandleAddOperation(string[] parts)
+    private async Task HandleAddOperationAsync(string[] parts)
     {
         if (parts.Length < 5)
         {
-            Log("ERR", ConsoleColor.Red, "Формат: add-op <код> <норма/год> <коеф_КПІ> <назва>");
+            Log("ERR", ConsoleColor.Red, "Формат: add-op <код> <норма/год> <вага_КПІ> <назва>");
             return;
         }
 
         var code = parts[1].Trim().ToUpperInvariant();
-        if (_operationsByCode.ContainsKey(code))
-        {
-            Log("ERR", ConsoleColor.Red, $"Операція з кодом {code} вже існує.");
-            return;
-        }
-
         if (!TryParseDecimal(parts[2], out var normPerHour) || normPerHour <= 0m)
         {
-            Log("ERR", ConsoleColor.Red, "Невірна норма за годину (має бути > 0).");
+            Log("ERR", ConsoleColor.Red, "Невірна норма за годину.");
             return;
         }
 
         if (!TryParseDecimal(parts[3], out var kpiWeight) || kpiWeight <= 0m)
         {
-            Log("ERR", ConsoleColor.Red, "Невірний коефіцієнт КПІ (має бути > 0).");
+            Log("ERR", ConsoleColor.Red, "Невірний коефіцієнт КПІ.");
             return;
         }
 
         var name = string.Join(' ', parts.Skip(4));
-        var op = AddOperationInternal(code, normPerHour, kpiWeight, name);
-        Log("OP+", ConsoleColor.Magenta, $"Додано операцію #{op.Id}: {op.Code} ({op.Name}) | норма {op.NormPerHour}/год | вага {op.KpiWeight}");
+
+        try
+        {
+            var op = await _repository.AddOperationAsync(code, name, normPerHour, kpiWeight);
+            Log("OP+", ConsoleColor.Magenta, $"Додано в БД операцію #{op.Id}: {op.Code} ({op.Name}) | норма {op.NormPerHour}/год | вага {op.KpiWeight}");
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            Log("ERR", ConsoleColor.Red, $"Операція {code} вже існує в БД.");
+        }
     }
 
-    private void HandleScan(string[] parts)
+    private async Task HandleScanAsync(string[] parts)
     {
         if (parts.Length < 4)
         {
-            Log("ERR", ConsoleColor.Red, "Формат: scan <бейдж> <код_операції> <кількість> [брак]");
+            Log("ERR", ConsoleColor.Red, "Формат: scan <бейдж> <код_операції> <QR_палети> [брак]");
             return;
         }
 
         var badge = parts[1].Trim().ToUpperInvariant();
         var opCode = parts[2].Trim().ToUpperInvariant();
-
-        if (!_employeesByBadge.TryGetValue(badge, out var worker))
-        {
-            Log("ERR", ConsoleColor.Red, $"Робітника {badge} не знайдено.");
-            return;
-        }
-
-        if (!_operationsByCode.TryGetValue(opCode, out var operation))
-        {
-            Log("ERR", ConsoleColor.Red, $"Операцію {opCode} не знайдено.");
-            return;
-        }
-
-        if (!TryParseDecimal(parts[3], out var goodQty) || goodQty < 0m)
-        {
-            Log("ERR", ConsoleColor.Red, "Невірна кількість виробів.");
-            return;
-        }
-
+        var palletQr = parts[3].Trim().ToUpperInvariant();
         var defectQty = 0m;
+
         if (parts.Length >= 5 && (!TryParseDecimal(parts[4], out defectQty) || defectQty < 0m))
         {
             Log("ERR", ConsoleColor.Red, "Невірна кількість браку.");
             return;
         }
 
-        var now = DateTimeOffset.UtcNow;
-        var stats = _cache.ApplyScan(CurrentShift.Id, worker.Id, operation.Id, goodQty, defectQty, now);
-        var kpi = KpiCalculator.Calculate(stats, operation, 1m);
+        var outcome = await _engine.RecordPalletScanAsync(badge, opCode, palletQr, defectQty);
+        if (!outcome.Success)
+        {
+            Log("ERR", ConsoleColor.Red, $"[{outcome.ErrorCode}] {outcome.ErrorMessage}");
+            return;
+        }
 
-        Log("SCAN", ConsoleColor.Cyan, $"{worker.BadgeCode} ({worker.FullName}) -> {operation.Code} | +{goodQty} шт., брак +{defectQty} | всього палет: {stats.PalletsCount}");
-        Log("KPI", ConsoleColor.Yellow, $"{worker.BadgeCode}/{operation.Code}: всього {stats.GoodQty} шт. (брак {stats.DefectQty}) | темп {kpi.ExecutionRate:P0} | якість {kpi.QualityFactor:P0} | KPI = {kpi.Score}");
+        var stats = outcome.UpdatedStats!;
+        var kpi = outcome.Kpi!;
+        Log("SCAN", ConsoleColor.Cyan, $"{badge} -> {opCode} | палета {palletQr} (брак {defectQty}) | палет у зміні: {stats.PalletsCount}");
+        Log("KPI", ConsoleColor.Yellow, $"{badge}/{opCode}: всього {stats.GoodQty} шт. (брак {stats.DefectQty}) | темп {kpi.ExecutionRate:P0} | якість {kpi.QualityFactor:P0} | KPI = {kpi.Score}");
+
+        if (outcome.Sale is { } sale)
+        {
+            Log("SALE", ConsoleColor.Green, $"ПРОДАНО палету #{sale.PalletId}: {sale.SoldQty} шт. | Виручка ${sale.Revenue:F2} | Прибуток ${sale.Profit:F2}");
+        }
     }
 
-    private void HandleBoard(string[] parts)
+    private async Task HandleBoardAsync(string[] parts)
     {
+        var shift = await _repository.GetActiveShiftAsync();
+        var employees = (await _repository.GetEmployeesAsync()).ToDictionary(e => e.Id);
+        var operations = (await _repository.GetOperationsAsync()).ToDictionary(o => o.Id);
+        var hoursWorked = Math.Max(1m, (decimal)(DateTimeOffset.UtcNow - shift.StartedAt).TotalHours);
+
         if (parts.Length >= 2)
         {
             var badge = parts[1].Trim().ToUpperInvariant();
-            if (!_employeesByBadge.TryGetValue(badge, out var worker))
+            var emp = await _repository.GetEmployeeByBadgeAsync(badge);
+            if (emp is null)
             {
                 Log("ERR", ConsoleColor.Red, $"Робітника {badge} не знайдено.");
                 return;
             }
 
-            var workerStats = _cache.GetEmployeeStats(worker.Id);
-            PrintWorkerBoard(worker, workerStats);
+            PrintEmployeeStats(emp, _cache.GetEmployeeStats(emp.Id), operations, hoursWorked);
             return;
         }
 
         var snapshot = _cache.GetBoardSnapshot();
-        Log("INFO", ConsoleColor.Cyan, $"Зріз хеш-таблиці для зміни #{CurrentShift.Id} ({CurrentShift.Name}):");
-
+        Log("INFO", ConsoleColor.Cyan, $"Зріз хеш-таблиці для зміни #{shift.Id} ({shift.Name}):");
         if (snapshot.Count == 0)
         {
             Console.WriteLine("  (поки що немає жодного скану в цій зміні)");
@@ -246,16 +261,20 @@ internal sealed class KpiConsoleRuntime
 
         foreach (var entry in snapshot.OrderBy(e => e.Key))
         {
-            if (_employeesById.TryGetValue(entry.Key, out var worker))
+            if (employees.TryGetValue(entry.Key, out var emp))
             {
-                PrintWorkerBoard(worker, entry.Value);
+                PrintEmployeeStats(emp, entry.Value, operations, hoursWorked);
             }
         }
     }
 
-    private void PrintWorkerBoard(Employee worker, IReadOnlyDictionary<int, OperationStats> statsByOperation)
+    private static void PrintEmployeeStats(
+        Employee emp,
+        IReadOnlyDictionary<int, OperationStats> statsByOperation,
+        IReadOnlyDictionary<int, Operation> operations,
+        decimal hoursWorked)
     {
-        Console.WriteLine($"  [{worker.BadgeCode}] {worker.FullName}:");
+        Console.WriteLine($"  [{emp.BadgeCode}] {emp.FullName}:");
         if (statsByOperation.Count == 0)
         {
             Console.WriteLine("    - немає даних");
@@ -264,70 +283,86 @@ internal sealed class KpiConsoleRuntime
 
         foreach (var opEntry in statsByOperation.OrderBy(e => e.Key))
         {
-            if (_operationsById.TryGetValue(opEntry.Key, out var op))
+            if (operations.TryGetValue(opEntry.Key, out var op))
             {
-                var kpi = KpiCalculator.Calculate(opEntry.Value, op, 1m);
+                var kpi = KpiCalculator.Calculate(opEntry.Value, op, hoursWorked);
                 Console.WriteLine($"    - {op.Code,-10} ({op.Name}): good={opEntry.Value.GoodQty}, defect={opEntry.Value.DefectQty}, pallets={opEntry.Value.PalletsCount}, KPI={kpi.Score}");
             }
         }
     }
 
-    private void HandleListWorkers()
+    private async Task HandleWorkersAsync()
     {
-        Log("INFO", ConsoleColor.Cyan, "Список робітників:");
-        foreach (var worker in _employeesById.Values.OrderBy(w => w.Id))
+        var workers = await _repository.GetEmployeesAsync();
+        Log("INFO", ConsoleColor.Cyan, $"Робітники ({workers.Count}):");
+        foreach (var w in workers)
         {
-            Console.WriteLine($"  #{worker.Id} {worker.BadgeCode,-10} {worker.FullName}");
+            Console.WriteLine($"  #{w.Id,-2} {w.BadgeCode,-8} {w.FullName,-24} | зміна #{w.DefaultShiftId} | {w.RoleTitle}");
         }
     }
 
-    private void HandleListOperations()
+    private async Task HandleOperationsAsync()
     {
-        Log("INFO", ConsoleColor.Cyan, "Список операцій:");
-        foreach (var op in _operationsById.Values.OrderBy(o => o.SequenceOrder))
+        var ops = await _repository.GetOperationsAsync();
+        Log("INFO", ConsoleColor.Cyan, $"Операції ({ops.Count}):");
+        foreach (var op in ops)
         {
-            Console.WriteLine($"  #{op.Id} {op.Code,-10} {op.Name} | норма={op.NormPerHour}/год | вага={op.KpiWeight}");
+            Console.WriteLine($"  #{op.Id,-2} {op.Code,-10} {op.Name,-30} | норма={op.NormPerHour}/год | вага={op.KpiWeight}");
         }
     }
 
-    private void HandleNextShift()
+    private async Task HandlePalletsAsync()
     {
-        var previous = _shifts[_activeShiftIndex];
-        _shifts[_activeShiftIndex] = previous with { EndedAt = DateTimeOffset.UtcNow, IsActive = false };
-
-        _activeShiftIndex++;
-        if (_activeShiftIndex >= _shifts.Count)
+        var pallets = await _repository.GetPalletsAsync();
+        Log("INFO", ConsoleColor.Cyan, $"Палети ({pallets.Count}):");
+        foreach (var p in pallets)
         {
-            var nextOrder = _shifts.Count + 1;
-            _shifts.Add(new Shift(nextOrder, nextOrder, $"Зміна {nextOrder}", DateTimeOffset.UtcNow, null, true));
+            Console.WriteLine($"  #{p.Id,-2} {p.QrCode,-14} product=#{p.ProductId} | qty={p.PlannedQty,-5} | status={p.Status}");
         }
-        else
+    }
+
+    private async Task HandleProductsAsync()
+    {
+        var products = await _repository.GetProductsAsync();
+        Log("INFO", ConsoleColor.Cyan, $"Продукти ({products.Count}):");
+        foreach (var pr in products)
         {
-            var current = _shifts[_activeShiftIndex];
-            _shifts[_activeShiftIndex] = current with { StartedAt = DateTimeOffset.UtcNow, IsActive = true };
+            Console.WriteLine($"  #{pr.Id,-2} {pr.Sku,-12} {pr.Name,-24} | cost=${pr.UnitCost:F2} | price=${pr.SalePrice:F2}");
+        }
+    }
+
+    private async Task HandleSalesAsync()
+    {
+        var activeShift = await _repository.GetActiveShiftAsync();
+        var shiftSales = await _repository.GetSalesSummaryAsync(activeShift.Id);
+        var totalSales = await _repository.GetSalesSummaryAsync();
+
+        Log("SALE", ConsoleColor.Green, $"Зміна #{activeShift.Id}: палет={shiftSales.SoldPallets}, продано={shiftSales.TotalUnitsSold} шт., виручка=${shiftSales.TotalRevenue:F2}, прибуток=${shiftSales.TotalProfit:F2}");
+        Log("SALE", ConsoleColor.Green, $"Загалом:   палет={totalSales.SoldPallets}, продано={totalSales.TotalUnitsSold} шт., виручка=${totalSales.TotalRevenue:F2}, прибуток=${totalSales.TotalProfit:F2}");
+    }
+
+    private async Task HandleSetPriceAsync(string[] parts)
+    {
+        if (parts.Length < 3 || !TryParseDecimal(parts[2], out var newPrice) || newPrice < 0m)
+        {
+            Log("ERR", ConsoleColor.Red, "Формат: set-price <SKU> <ціна>");
+            return;
         }
 
-        var next = CurrentShift;
-        _cache.ResetForShift(next.Id);
+        var updated = await _repository.UpdateProductPriceAsync(parts[1], newPrice);
+        if (updated is null)
+        {
+            Log("ERR", ConsoleColor.Red, $"Продукт {parts[1]} не знайдено.");
+            return;
+        }
+
+        Log("INFO", ConsoleColor.Cyan, $"Оновлено ціну {updated.Sku} ({updated.Name}): ${updated.SalePrice:F2}");
+    }
+
+    private async Task HandleShiftNextAsync()
+    {
+        var next = await _engine.SwitchToNextShiftAsync();
         Log("SHIFT", ConsoleColor.Blue, $"Перемкнуто на зміну #{next.Id}: {next.Name}. Хеш-таблицю в RAM очищено.");
-    }
-
-    private Employee AddWorkerInternal(string badge, string fullName)
-    {
-        var id = Interlocked.Increment(ref _nextEmployeeId) - 1;
-        var worker = new Employee(id, fullName, badge, CurrentShift.Id, "Оператор");
-        _employeesByBadge[badge] = worker;
-        _employeesById[id] = worker;
-        return worker;
-    }
-
-    private Operation AddOperationInternal(string code, decimal normPerHour, decimal kpiWeight, string name, bool isPacking = false, bool isFinalSale = false)
-    {
-        var id = Interlocked.Increment(ref _nextOperationId) - 1;
-        var op = new Operation(id, code, name, id, normPerHour, kpiWeight, isPacking, isFinalSale);
-        _operationsByCode[code] = op;
-        _operationsById[id] = op;
-        return op;
     }
 
     private static bool TryParseDecimal(string raw, out decimal value)
@@ -339,12 +374,13 @@ internal sealed class KpiConsoleRuntime
     private static void PrintHelp()
     {
         Console.WriteLine("Команди:");
-        Console.WriteLine("  add-worker <бейдж> <ПІБ>                     - додати робітника на льоту");
-        Console.WriteLine("  add-op <код> <норма/год> <вага_КПІ> <назва>  - додати новий тип роботи на льоту");
-        Console.WriteLine("  scan <бейдж> <код_опер> <кількість> [брак]   - зафіксувати виробіток");
-        Console.WriteLine("  board [бейдж]                                - показати хеш-таблицю та KPI");
-        Console.WriteLine("  workers | ops                                - переглянути довідники");
-        Console.WriteLine("  shift-next                                   - перемкнути зміну");
+        Console.WriteLine("  add-worker <бейдж> <ПІБ>                     - додати робітника в БД на льоту");
+        Console.WriteLine("  add-op <код> <норма/год> <вага_КПІ> <назва>  - додати операцію в БД на льоту");
+        Console.WriteLine("  scan <бейдж> <опер> <QR_палети> [брак]       - провести QR-палету (Postgres + RAM)");
+        Console.WriteLine("  board [бейдж]                                - зріз хеш-таблиці та KPI");
+        Console.WriteLine("  workers | ops | pallets | products           - довідники з БД");
+        Console.WriteLine("  sales | set-price <SKU> <ціна>               - продажі, заробіток і прайс");
+        Console.WriteLine("  shift-next                                   - перемкнути зміну по порядку");
         Console.WriteLine("  help | exit                                  - довідка / вихід");
     }
 
