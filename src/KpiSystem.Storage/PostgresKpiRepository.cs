@@ -17,6 +17,7 @@ public interface IKpiRepository
     Task<Operation> AddOperationAsync(string code, string name, decimal normPerHour, decimal kpiWeight, bool isPacking = false, bool isFinalSale = false, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Pallet>> GetPalletsAsync(CancellationToken cancellationToken = default);
     Task<Pallet?> GetPalletByQrAsync(string qrCode, CancellationToken cancellationToken = default);
+    Task<Pallet> AddPalletAsync(string qrCode, int productId, decimal plannedQty, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Product>> GetProductsAsync(CancellationToken cancellationToken = default);
     Task<Product?> UpdateProductPriceAsync(string sku, decimal newSalePrice, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ShiftBoardRow>> GetShiftAggregatesAsync(int shiftId, CancellationToken cancellationToken = default);
@@ -358,6 +359,40 @@ public sealed class PostgresKpiRepository : IKpiRepository
         await using var connection = await OpenConnectionAsync(cancellationToken);
         return await connection.QuerySingleOrDefaultAsync<Pallet>(
             new CommandDefinition(sql, new { QrCode = qrCode.Trim() }, cancellationToken: cancellationToken));
+    }
+
+    public async Task<Pallet> AddPalletAsync(
+        string qrCode,
+        int productId,
+        decimal plannedQty,
+        CancellationToken cancellationToken = default)
+    {
+        if (plannedQty <= 0m)
+        {
+            throw new ArgumentOutOfRangeException(nameof(plannedQty));
+        }
+
+        const string sql = """
+            INSERT INTO pallets (qr_code, product_id, planned_qty)
+            VALUES (UPPER(@QrCode), @ProductId, @PlannedQty)
+            RETURNING
+                id AS Id,
+                qr_code AS QrCode,
+                product_id AS ProductId,
+                planned_qty AS PlannedQty,
+                status AS Status;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleAsync<Pallet>(new CommandDefinition(
+            sql,
+            new
+            {
+                QrCode = qrCode.Trim(),
+                ProductId = productId,
+                PlannedQty = plannedQty
+            },
+            cancellationToken: cancellationToken));
     }
 
     public async Task<IReadOnlyList<Product>> GetProductsAsync(CancellationToken cancellationToken = default)

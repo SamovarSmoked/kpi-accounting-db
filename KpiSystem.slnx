@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/KpiSystem.Api/KpiSystem.Api.csproj" />
     <Project Path="src/KpiSystem.Cli/KpiSystem.Cli.csproj" />
     <Project Path="src/KpiSystem.Domain/KpiSystem.Domain.csproj" />
     <Project Path="src/KpiSystem.Ingestion/KpiSystem.Ingestion.csproj" />
