@@ -1,0 +1,93 @@
+using KpiSystem.Domain;
+using KpiSystem.Storage;
+
+namespace KpiSystem.UnitTests;
+
+public sealed class ShiftBoardCacheTests
+{
+    [Fact]
+    public void ApplyScan_CreatesNewOperationsDynamically_AndAggregatesByEmployee()
+    {
+        var cache = new ShiftBoardCache(1);
+        var t1 = new DateTimeOffset(2026, 12, 17, 10, 0, 0, TimeSpan.Zero);
+        var t2 = t1.AddMinutes(5);
+
+        cache.ApplyScan(1, employeeId: 1, operationId: 10, goodQty: 20m, defectQty: 1m, t1);
+        cache.ApplyScan(1, employeeId: 1, operationId: 10, goodQty: 15m, defectQty: 0m, t2);
+        cache.ApplyScan(1, employeeId: 1, operationId: 99, goodQty: 30m, defectQty: 2m, t2);
+        cache.ApplyScan(1, employeeId: 2, operationId: 10, goodQty: 50m, defectQty: 0m, t2);
+
+        var emp1 = cache.GetEmployeeStats(1);
+        var emp2 = cache.GetEmployeeStats(2);
+
+        Assert.Equal(2, emp1.Count);
+        Assert.Equal(35m, emp1[10].GoodQty);
+        Assert.Equal(1m, emp1[10].DefectQty);
+        Assert.Equal(2, emp1[10].PalletsCount);
+        Assert.Equal(t2, emp1[10].LastScanAt);
+
+        Assert.Equal(30m, emp1[99].GoodQty);
+        Assert.Equal(2m, emp1[99].DefectQty);
+
+        Assert.Single(emp2);
+        Assert.Equal(50m, emp2[10].GoodQty);
+    }
+
+    [Fact]
+    public void ApplyScan_Throws_WhenShiftIsNotActive()
+    {
+        var cache = new ShiftBoardCache(1);
+
+        Assert.Throws<InvalidOperationException>(() =>
+            cache.ApplyScan(2, employeeId: 1, operationId: 1, goodQty: 10m, defectQty: 0m, DateTimeOffset.UtcNow));
+    }
+
+    [Fact]
+    public void WarmUp_And_ResetForShift_ManageStateCleanly()
+    {
+        var cache = new ShiftBoardCache(1);
+        var now = DateTimeOffset.UtcNow;
+
+        cache.WarmUp(2, new[]
+        {
+            new ShiftBoardRow(3, 4, 100m, 5m, 4, now),
+            new ShiftBoardRow(5, 2, 40m, 0m, 2, now)
+        });
+
+        Assert.Equal(2, cache.ActiveShiftId);
+        var snapshot = cache.GetBoardSnapshot();
+        Assert.Equal(2, snapshot.Count);
+        Assert.Equal(100m, snapshot[3][4].GoodQty);
+
+        cache.ResetForShift(3);
+
+        Assert.Equal(3, cache.ActiveShiftId);
+        Assert.Empty(cache.GetBoardSnapshot());
+    }
+
+    [Fact]
+    public async Task ApplyScan_IsThreadSafe_UnderHighConcurrency()
+    {
+        var cache = new ShiftBoardCache(1);
+        const int threadCount = 50;
+        const int scansPerThread = 200;
+        const decimal goodPerScan = 5m;
+        const decimal defectPerScan = 1m;
+        var baseTime = DateTimeOffset.UtcNow;
+
+        var tasks = Enumerable.Range(0, threadCount).Select(t => Task.Run(() =>
+        {
+            for (var i = 0; i < scansPerThread; i++)
+            {
+                cache.ApplyScan(1, employeeId: 1, operationId: 1, goodPerScan, defectPerScan, baseTime.AddMilliseconds(i));
+            }
+        }));
+
+        await Task.WhenAll(tasks);
+
+        var stats = cache.GetEmployeeStats(1)[1];
+        Assert.Equal(threadCount * scansPerThread * goodPerScan, stats.GoodQty);
+        Assert.Equal(threadCount * scansPerThread * defectPerScan, stats.DefectQty);
+        Assert.Equal(threadCount * scansPerThread, stats.PalletsCount);
+    }
+}

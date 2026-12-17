@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/KpiSystem.Cli/KpiSystem.Cli.csproj" />
+    <Project Path="src/KpiSystem.Domain/KpiSystem.Domain.csproj" />
+    <Project Path="src/KpiSystem.Storage/KpiSystem.Storage.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/KpiSystem.UnitTests/KpiSystem.UnitTests.csproj" />
+  </Folder>
+</Solution>
