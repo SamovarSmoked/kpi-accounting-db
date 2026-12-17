@@ -2,7 +2,7 @@
 
 Цей файл — живий робочий трекер проєкту. Архітектурний та концептуальний опис знаходиться у [PROJECT_CONTEXT.md](./PROJECT_CONTEXT.md), атомарна Obsidian-база — у [context-vault/00_INDEX.md](./context-vault/00_INDEX.md), робочі правила — у [context-vault/RULES.md](./context-vault/RULES.md).
 
-**Поточний етап:** Крок 3 виконано (`KpiSystem.Ingestion` + `SlidingWindowPaceLimiter`, `KpiSystem.Api` Minimal API + SignalR + Live UI, E2E-симулятор цеху 20×500; 16 unit + 11 integration тестів); далі v0.2 (модель КПІ при зміні операцій та Transactional Outbox)  
+**Поточний етап:** Базовий MVP і пакування завершено (Ingestion, API+SignalR+UI, Dockerfile, GitHub CI, 16 unit + 11 integration тестів). Узгоджено новий майстер-план Divide & Conquer (5 блоків: Антифрод-ядро, Змішаний КПІ + дрібні задачі, Telemetry, Інтеграція БД компаній, Analytics + Симулятор шахраїв).  
 **Останнє оновлення:** 2026-12-17
 
 ---
@@ -14,7 +14,12 @@
 - [x] Підключити `KpiSystem.Storage` до PostgreSQL (`Npgsql` + `Dapper`) та додати `KpiSystem.IntegrationTests` (`Testcontainers.PostgreSql`).
 - [x] Створити Obsidian-павутину контексту (`context-vault/`), зафіксувати робочі правила (`context-vault/RULES.md`) та синхронізувати з `PROJECT_CONTEXT.md` і `PROJECT_STATUS.md`.
 - [x] Додати шар `KpiSystem.Ingestion` (`SlidingWindowPaceLimiter`, `ScanIngestionService`) та `KpiSystem.Api` (Minimal API + SignalR + тестовий UI).
-- [ ] Додати шар `KpiSystem.Analytics` (часові слоти та детектор аномалій).
+- [x] Додати універсальний `Dockerfile` та GitHub Actions CI (`.github/workflows/ci.yml`) для розробки без прив'язки до конкретного хмарного деплою.
+- [ ] **Блок 1 (Антифрод-ядро):** перехресне підтвердження етапів, атрибуція браку `defect_return`, `station_id` (`CONCURRENT_STATIONS`), баланс палети.
+- [ ] **Блок 2 (Змішаний КПІ + Дрібні задачі):** Гібрид `EarnedHours` + погодинний коефіцієнт + `auxiliary_tasks` з Time-Box лімітом + `operation_version` у `scan_events`.
+- [ ] **Блок 3 (Універсальний Telemetry Ingestion):** `ITelemetryAdapter`, `POST /api/telemetry`, поштучний лічильник (викрутка/ваги/стенд), сесії дрібних задач.
+- [ ] **Блок 4 (Універсальна інтеграція в БД компаній):** `external_id`, Transactional Outbox + `LISTEN/NOTIFY` + `FOR UPDATE SKIP LOCKED`, SQL-вітрини для ERP.
+- [ ] **Блок 5 (`KpiSystem.Analytics` + Симулятор шахраїв):** погодинні слоти, детектор аномалій, E2E-тест проти 7 векторів атак.
 
 ---
 
@@ -43,7 +48,9 @@
 ## 3. Нюанси, ризики та відкриті питання
 
 ### Відкриті питання
-1. Модель розрахунку КПІ при постійній зміні типу робіт одним працівником протягом зміни (наприклад, складання → пакування; винесено на дослідження в окремий чат).
+1. Затвердити Гібрид (`EarnedHours` + погодинний коефіцієнт + Time-Box контур дрібних задач `1.0x`) як базову зарплатну модель?
+2. Який дефолтний поріг дрібних задач без підтвердження майстра закласти в конфіг (15% зміни чи 60 хв)?
+3. Порядок старту: Блок 1 (Антифрод-ядро) чи Блок 2 (Змішаний КПІ + Дрібні задачі)?
 
 ### Середовище розробки (налаштовано)
 * **Docker:** `29.10.1` (Compose `v5.8.1`, демон працює) → використовуємо для dev-БД та `Testcontainers.PostgreSql`.
@@ -76,3 +83,4 @@
 * **2026-12-17:** Крок 2 виконано: додано `PostgresKpiRepository` (`Npgsql` + `Dapper`), `KpiEngineService`, підключено `KpiSystem.Cli` до живого PostgreSQL (прогрів кешу, QR-скани, `sales_ledger`, зміна прайсу, перемикання змін) та створено `KpiSystem.IntegrationTests` (`Testcontainers.PostgreSql`, 6/6 тестів пройдено).
 * **2026-12-17:** Створено Obsidian-павутину `context-vault/` (14 нотаток + `graph.json`), зафіксовано робочі правила (`RULES.md`: self-documenting код без коментарів, мінімалістичні коміти `Added features for ...`, відповіді з варіантами/питаннями та оцінкою швидкодії й рентабельності), зафіксовано головну мету (гнучкий облік при постійній зміні типу робіт) і синхронізовано `PROJECT_CONTEXT.md` та `PROJECT_STATUS.md`.
 * **2026-12-17:** Крок 3 виконано: додано `KpiSystem.Ingestion` (`SlidingWindowPaceLimiter`, `ScanIngestionService`), `KpiSystem.Api` (Minimal API, SignalR `KpiBoardHub`, симулятор QR-сканера та Live табло `wwwroot/index.html`), розширено `PostgresKpiRepository` методом `AddPalletAsync` та додано `ApiIntegrationTests` і E2E «Симулятор цеху» `FactoryFloorSimulatorTests` (20 робітників × 500 палет). Пройшли всі 16 unit-тестів і 11 інтеграційних тестів на `Testcontainers.PostgreSql`.
+* **2026-12-17:** Додано `Dockerfile`, `.dockerignore` та `.github/workflows/ci.yml`; зафіксовано стратегію універсальної розробки без прив'язки до хмарного деплою; сформовано майстер-план Divide & Conquer (8 векторів антифроду, Гібрид `EarnedHours` + Time-Box дрібних задач, 4 рівні автоматизації ручної роботи, 5 блоків реалізації) й оновлено `context-vault/`.

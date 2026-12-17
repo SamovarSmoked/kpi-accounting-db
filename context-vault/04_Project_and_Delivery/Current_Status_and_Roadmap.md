@@ -2,45 +2,58 @@
 id: current-status-and-roadmap
 type: status
 tags: [status, roadmap, kpi-system]
-summary: "Поточний етап (Крок 3 виконано: Ingestion/PaceLimiter, Minimal API+SignalR+UI, симулятор цеху 20x500) та чеклісти MVP/v0.2/v0.3"
+summary: "Поточний стан після Кроку 3 та новий план Divide & Conquer (5 блоків: Антифрод, Змішаний КПІ, Telemetry, Інтеграція БД, Аналітика)"
 updated: 2026-12-17
 ---
 
-# Поточний статус і Roadmap
+# Поточний статус і Roadmap (Divide & Conquer)
 
-**Поточний стан (2026-12-17):** Крок 3 виконано (`KpiSystem.Ingestion` + `SlidingWindowPaceLimiter`, `KpiSystem.Api` на Minimal API + SignalR + тестовий UI, E2E-симулятор цеху 20×500, 16 unit + 11 `Testcontainers` тестів).
-**Наступний крок (v0.2):** Transactional Outbox + `LISTEN/NOTIFY` + `FOR UPDATE SKIP LOCKED`, динамічні формули КПІ (`JSONB` + версіонування) та модель переключення операцій протягом зміни.
+**Поточний стан (2026-12-17):** Базовий вертикальний зріз і пакування завершені (`Domain`, `Storage` + RAM `ShiftBoardCache`, `Ingestion` + `SlidingWindowPaceLimiter`, `Api` + SignalR + Live UI, `Cli`, `Dockerfile`, GitHub Actions CI, 16 unit + 11 `Testcontainers` тестів включно з E2E-симулятором 20×500).
+**Стратегія:** універсальна розробка й верифікація без прив'язки до конкретного хмарного деплою, із чистими точками інтеграції в БД будь-якої компанії.
 
-## Етап 1: Базовий MVP (вертикальний зріз)
-- [x] **Середовище:** Docker `29.10.1`, `.NET SDK 10.0.405`, Git `2.56.1`.
-- [x] **БД:** `docker-compose.yml`, `db/01_init.sql`, `db/02_seed.sql` ([[Postgres_Schema]]).
-- [x] **RAM-кеш + Live CLI:** `ShiftBoardCache`, `KpiCalculator`, `KpiSystem.Cli` (`add-worker`, `add-op`, `scan`, `board`, `shift-next`), 11 unit-тестів (зокрема 50 потоків × 200 сканів).
-- [x] **PostgreSQL + прогрів + інтеграційні тести:** `PostgresKpiRepository`, `KpiEngineService` (`WarmUpAsync`, дубль `23505`, `packed -> OP-SOLD -> sales_ledger`), 6 тестів на `Testcontainers.PostgreSql`.
-- [x] **Контекст і правила:** створено Obsidian-павутину `context-vault/`, зафіксовано правила в [[RULES]] і синхронізовано з `PROJECT_CONTEXT.md` / `PROJECT_STATUS.md`.
-- [x] **Модулі Ingestion та Api:** `KpiSystem.Ingestion` (`SlidingWindowPaceLimiter`, `ScanIngestionService`) та `KpiSystem.Api` (Minimal API + SignalR `KpiBoardHub` + тестовий QR/Live UI) ([[Modules_and_Event_Flow]]).
-- [x] **Універсальне пакування (без прямого деплою):** multi-stage `Dockerfile` + `.dockerignore` + GitHub Actions CI (`.github/workflows/ci.yml`), ізольовані межі інтеграції (`IKpiRepository` + подальший Transactional Outbox) для легкого підключення до БД компаній.
-- [ ] **Модуль Analytics:** `KpiSystem.Analytics` (агрегація по часових слотах, детектор аномалій) ([[Modules_and_Event_Flow]]).
+## Завершений фундамент (MVP)
+- [x] **Ядро та БД:** `KpiSystem.Domain`, `PostgresKpiRepository` (`Dapper`), `ShiftBoardCache`, `KpiEngineService`, схема PostgreSQL 16 (`01_init.sql`, `02_seed.sql`).
+- [x] **Вхід, API та Real-Time:** `KpiSystem.Ingestion` (`SlidingWindowPaceLimiter`), `KpiSystem.Api` (Minimal API + SignalR `KpiBoardHub` + тестовий QR/Live UI).
+- [x] **Портативність і тести:** `Dockerfile`, `.github/workflows/ci.yml`, 16 unit-тестів та 11 `Testcontainers.PostgreSql` тестів (включно з `FactoryFloorSimulatorTests`).
 
-## Етап 2: Real-Time, Антифрод та Формули (v0.2)
-- [x] **SignalR (WebSockets):** `KpiBoardHub` (`/hubs/kpi-board`) пушить `ScanRecorded` та `ShiftSwitched` на тестовий Live UI.
-- [ ] **Transactional Outbox + `LISTEN/NOTIFY` + `FOR UPDATE SKIP LOCKED`** ([[Realtime_Sync]]).
-- [x] **Антифрод (`PaceLimiter`):** контроль темпу сканувань (`SlidingWindowPaceLimiter`) + 5 unit-тестів та HTTP `429` тест ([[Antifraud_Controls]]).
-- [ ] **Динамічні формули КПІ (`JSONB` + версіонування):** NCalc / DynamicExpresso / RulesEngine.
-- [x] **«Симулятор цеху» (E2E тест):** 20 віртуальних робітників, 500 палет, 50 дублів, інваріант `RAM == PostgreSQL == очікуване` та відновлення після холодного старту (`FactoryFloorSimulatorTests`).
+## Новий план розвитку (5 блоків Divide & Conquer)
 
-## Етап 3: Розширений облік (v0.3+)
-- [ ] Перехресне підтвердження етапів (ВТК / склад) і прив'язка браку до виконавця.
-- [ ] Баланс сировини (`видано = готове + брак + залишок`).
-- [ ] Опціональна заміна локального кешу на **Redis Hash** для горизонтального масштабування.
+### Блок 1. Антифрод-ядро та достовірність фактів
+- [ ] `1.1` Перехресне підтвердження обов'язкового попереднього етапу (`requires_previous_stage` у `rules_json`).
+- [ ] `1.2` Атрибуція браку виконавцю попереднього етапу (`defect_return`, `append-only`).
+- [ ] `1.3` Прив'язка `station_id` + захист від передачі бейджа (`CONCURRENT_STATIONS`).
+- [ ] `1.4` Баланс кількості по палеті (`good_qty + defect_qty <= доступно з етапу N-1`).
 
-## Відкриті питання
-1. Модель розрахунку КПІ при постійній зміні типу операцій робітником протягом однієї зміни (складання → пакування тощо — заплановано дослідити в окремому чаті).
+### Блок 2. Рушій КПІ та Зарплатна модель ([[KPI_Decomposition_and_Formulas]])
+- [ ] `2.1` `EarnedHoursCalculator` + зведений КПІ зміни `ShiftKpiSummary` + шкала погодинного коефіцієнта `KpiMultiplier`.
+- [ ] `2.2` Контур дрібних задач (`auxiliary_task_catalog`, `auxiliary_work_logs`, Time-Box ліміт + підтвердження майстра).
+- [ ] `2.3` Фіксація `operation_version` у `scan_events` (історична незмінність розрахунків).
+- [ ] `2.4` Оновлення Live UI: зведення КПІ працівника за зміну + панель підтвердження дрібних задач для майстра.
+
+### Блок 3. Універсальний Telemetry Ingestion ([[Identification_and_Pallets]])
+- [ ] `3.1` `ITelemetryAdapter` + `POST /api/telemetry` з ідемпотентністю по `external_event_id`.
+- [ ] `3.2` Режим поштучного лічильника на станції (автогрупування `+1` у поточну касету/лоток).
+- [ ] `3.3` API сесій дрібних задач (`POST /api/auxiliary/start`, `stop`, `micro-task`).
+
+### Блок 4. Універсальна інтеграція в БД компаній
+- [ ] `4.1` Поля `external_id` у довідниках для мапінгу з ERP/1C/SAP/Odoo.
+- [ ] `4.2` Transactional Outbox + `LISTEN/NOTIFY` + `FOR UPDATE SKIP LOCKED` ([[Realtime_Sync]]).
+- [ ] `4.3` SQL-вітрини (`v_shift_payroll_summary`, `v_antifraud_alerts`, `v_material_balance`).
+
+### Блок 5. `KpiSystem.Analytics` та «Симулятор шахраїв»
+- [ ] `5.1` Погодинні слоти (`hour_slot`) + детектор аномалій (батчинг у кінці зміни, сплески браку, ліміт дрібних задач).
+- [ ] `5.2` E2E «Симулятор шахраїв» у `Testcontainers.PostgreSql` (7 векторів атак).
+
+## Відкриті питання на затвердження
+1. Затвердження моделі КПІ/зарплати: Гібрид (`EarnedHours` + погодинний коефіцієнт + Time-Box контур дрібних задач `1.0x`)?
+2. Дефолтний поріг автопідтвердження дрібних задач без майстра (15% зміни чи фіксовано 60 хв)?
+3. Порядок старту: Блок 1 (Антифрод-ядро) чи Блок 2 (Змішаний КПІ + Дрібні задачі)?
 
 ## Зв'язки
 - [[00_INDEX]]
 - [[RULES]]
 - [[Modules_and_Event_Flow]]
 - [[Antifraud_Controls]]
+- [[KPI_Decomposition_and_Formulas]]
+- [[Identification_and_Pallets]]
 - [[Realtime_Sync]]
-- [[Technical_Nuances_and_Bugs]]
-- [[Dev_Log]]
