@@ -1,6 +1,6 @@
 # Статус проєкту, план робіт, нюанси та баги (`kpi-system`)
 
-Цей файл — живий робочий трекер проєкту. Архітектурний та концептуальний опис знаходиться у [PROJECT_CONTEXT.md](./PROJECT_CONTEXT.md).
+Цей файл — живий робочий трекер проєкту. Архітектурний та концептуальний опис знаходиться у [PROJECT_CONTEXT.md](./PROJECT_CONTEXT.md), атомарна Obsidian-база — у [context-vault/00_INDEX.md](./context-vault/00_INDEX.md), робочі правила — у [context-vault/RULES.md](./context-vault/RULES.md).
 
 **Поточний етап:** Крок 2 виконано (PostgreSQL Dapper репозиторій, KpiEngineService, Live CLI з БД, Testcontainers IntegrationTests); далі Крок 3 (Ingestion/Антифрод або Web API + SignalR)  
 **Останнє оновлення:** 2026-12-17
@@ -12,6 +12,7 @@
 - [x] Створити схему БД (`db/01_init.sql`), тестові дані (`db/02_seed.sql`) та підняти PostgreSQL 16 у Docker (`docker-compose.yml`).
 - [x] Створити каркас .NET 10 рішення (`KpiSystem.slnx`) з `Domain`, `Storage`, інтерактивним `Cli` та `UnitTests`.
 - [x] Підключити `KpiSystem.Storage` до PostgreSQL (`Npgsql` + `Dapper`) та додати `KpiSystem.IntegrationTests` (`Testcontainers.PostgreSql`).
+- [x] Створити Obsidian-павутину контексту (`context-vault/`), зафіксувати робочі правила (`context-vault/RULES.md`) та синхронізувати з `PROJECT_CONTEXT.md` і `PROJECT_STATUS.md`.
 - [ ] Додати шар `KpiSystem.Ingestion` (антифрод `PaceLimiter`) або `KpiSystem.Api` (Minimal API + SignalR).
 
 ---
@@ -42,6 +43,7 @@
 
 ### Відкриті питання
 1. Формат першого інтерфейсу для тестів: Swagger / Postman / проста вебсторінка для симуляції QR-сканера?
+2. Модель розрахунку КПІ при постійній зміні типу робіт одним працівником протягом зміни (наприклад, складання → пакування; винесено на дослідження в окремий чат).
 
 ### Середовище розробки (налаштовано)
 * **Docker:** `29.10.1` (Compose `v5.8.1`, демон працює) → використовуємо для dev-БД та `Testcontainers.PostgreSql`.
@@ -72,3 +74,4 @@
 * **2026-12-17:** Встановлено `.NET SDK 10.0.405` та `Git 2.56.1`; піднято PostgreSQL 16 у Docker (`kpi-system-postgres`), перевірено seed-дані (30 палет відеокарт, 2 зміни по 8 людей) і тригер автоматичного обліку продажів `sales_ledger`.
 * **2026-12-17:** Створено `KpiSystem.slnx` (.NET 10) у гілці `dev`: реалізовано `KpiSystem.Domain` (`Models`, `KpiCalculator`), `KpiSystem.Storage` (`ShiftBoardCache`), інтерактивну консоль `KpiSystem.Cli` з логами в реальному часі та `KpiSystem.UnitTests` (11/11 тестів пройдено).
 * **2026-12-17:** Крок 2 виконано: додано `PostgresKpiRepository` (`Npgsql` + `Dapper`), `KpiEngineService`, підключено `KpiSystem.Cli` до живого PostgreSQL (прогрів кешу, QR-скани, `sales_ledger`, зміна прайсу, перемикання змін) та створено `KpiSystem.IntegrationTests` (`Testcontainers.PostgreSql`, 6/6 тестів пройдено).
+* **2026-12-17:** Створено Obsidian-павутину `context-vault/` (14 нотаток + `graph.json`), зафіксовано робочі правила (`RULES.md`: self-documenting код без коментарів, мінімалістичні коміти `Added features for ...`, відповіді з варіантами/питаннями та оцінкою швидкодії й рентабельності), зафіксовано головну мету (гнучкий облік при постійній зміні типу робіт) і синхронізовано `PROJECT_CONTEXT.md` та `PROJECT_STATUS.md`.

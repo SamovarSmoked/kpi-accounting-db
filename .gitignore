@@ -11,3 +11,5 @@ coverage/
 .DS_Store
 Thumbs.db
 .env
+context-vault/.obsidian/workspace.json
+context-vault/.obsidian/workspace-mobile.json
