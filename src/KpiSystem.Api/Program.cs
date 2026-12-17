@@ -11,7 +11,7 @@ var configuredConnection = builder.Configuration["KPI_DB_CONNECTION"];
 var connectionString = !string.IsNullOrWhiteSpace(configuredConnection)
     ? configuredConnection
     : builder.Configuration.GetConnectionString("Postgres")
-      ?? "Host=localhost;Port=5432;Database=kpi_system;Username=kpi_user;Password=kpi_pass";
+      ?? "Host=localhost;Port=5432;Database=kpi_system;Username=kpi_user;Password=kpi_password";
 
 var paceSection = builder.Configuration.GetSection("PaceLimiter");
 var minIntervalSeconds = paceSection.GetValue("MinimumIntervalSeconds", 2d);

@@ -2,7 +2,7 @@
 
 Цей файл — живий робочий трекер проєкту. Архітектурний та концептуальний опис знаходиться у [PROJECT_CONTEXT.md](./PROJECT_CONTEXT.md), атомарна Obsidian-база — у [context-vault/00_INDEX.md](./context-vault/00_INDEX.md), робочі правила — у [context-vault/RULES.md](./context-vault/RULES.md).
 
-**Поточний етап:** Крок 2 виконано (PostgreSQL Dapper репозиторій, KpiEngineService, Live CLI з БД, Testcontainers IntegrationTests); далі Крок 3 (Ingestion/Антифрод або Web API + SignalR)  
+**Поточний етап:** Крок 3 виконано (`KpiSystem.Ingestion` + `SlidingWindowPaceLimiter`, `KpiSystem.Api` Minimal API + SignalR + Live UI, E2E-симулятор цеху 20×500; 16 unit + 11 integration тестів); далі v0.2 (модель КПІ при зміні операцій та Transactional Outbox)  
 **Останнє оновлення:** 2026-12-17
 
 ---
@@ -13,7 +13,8 @@
 - [x] Створити каркас .NET 10 рішення (`KpiSystem.slnx`) з `Domain`, `Storage`, інтерактивним `Cli` та `UnitTests`.
 - [x] Підключити `KpiSystem.Storage` до PostgreSQL (`Npgsql` + `Dapper`) та додати `KpiSystem.IntegrationTests` (`Testcontainers.PostgreSql`).
 - [x] Створити Obsidian-павутину контексту (`context-vault/`), зафіксувати робочі правила (`context-vault/RULES.md`) та синхронізувати з `PROJECT_CONTEXT.md` і `PROJECT_STATUS.md`.
-- [ ] Додати шар `KpiSystem.Ingestion` (антифрод `PaceLimiter`) або `KpiSystem.Api` (Minimal API + SignalR).
+- [x] Додати шар `KpiSystem.Ingestion` (`SlidingWindowPaceLimiter`, `ScanIngestionService`) та `KpiSystem.Api` (Minimal API + SignalR + тестовий UI).
+- [ ] Додати шар `KpiSystem.Analytics` (часові слоти та детектор аномалій).
 
 ---
 
@@ -21,16 +22,16 @@
 
 ### Етап 1: Базовий MVP (вертикальний зріз)
 - [x] **БД:** створено `docker-compose.yml`, `db/01_init.sql` (7 таблиць + тригер автоматичного переходу `OP-PACK -> packed` та `OP-SOLD -> sold + sales_ledger`) та `db/02_seed.sql` (3 моделі відеокарт, 2 зміни, 16 робітників по 8 на зміну, 5 етапів циклу, 30 палет).
-- [ ] **Каркас .NET:** створити рішення `KpiSystem.sln` із модулями (`Domain`, `Ingestion`, `Storage`, `Analytics`, `Api`) та двома тестовими проєктами (`KpiSystem.UnitTests`, `KpiSystem.IntegrationTests`).
+- [x] **Каркас .NET:** рішення `KpiSystem.slnx` із модулями `Domain`, `Ingestion`, `Storage`, `Api`, `Cli` та тестовими проєктами `KpiSystem.UnitTests` і `KpiSystem.IntegrationTests` (залишився `Analytics`).
 - [x] **Хеш-таблиця в RAM + Live CLI:** реалізовано потокобезпечну вкладену структуру `ShiftBoardCache` (`EmployeeId -> OperationId -> OperationStats`), `KpiCalculator`, інтерактивний консольний режим `KpiSystem.Cli` із логами в реальному часі (`add-worker`, `add-op`, `scan`, `board`, `shift-next`) та 11 unit-тестів (включно з тестом на 50 потоків × 200 сканів).
 - [x] **PostgreSQL + Прогрів кешу + Тести:** реалізовано `PostgresKpiRepository` (`Npgsql` + `Dapper`), `KpiEngineService` (`WarmUpAsync`, захист від дублів `23505`, контроль `packed -> OP-SOLD -> sales_ledger`), оновлено `KpiSystem.Cli` під живу БД і додано 6 інтеграційних тестів на `Testcontainers.PostgreSql`.
 
 ### Етап 2: Real-Time, Антифрод та Формули (v0.2)
-- [ ] **SignalR (WebSockets):** миттєве оновлення екрана робітника / дашборду цеху.
+- [x] **SignalR (WebSockets):** `KpiBoardHub` (`/hubs/kpi-board`) пушить `ScanRecorded` та `ShiftSwitched` на веб-інтерфейс.
 - [ ] **Transactional Outbox + `LISTEN/NOTIFY` + `FOR UPDATE SKIP LOCKED`:** надійна асинхронна синхронізація подій.
-- [ ] **Антифрод (Pace Limiter):** перевірка аномального фізичного темпу сканувань + unit-тести.
+- [x] **Антифрод (Pace Limiter):** `SlidingWindowPaceLimiter` + `ScanIngestionService`, 5 unit-тестів та HTTP `429` тест.
 - [ ] **Динамічні формули КПІ:** зберігання правил у `JSONB` із версіонуванням + виконання через NCalc / DynamicExpresso / RulesEngine.
-- [ ] **«Симулятор цеху» (E2E тест):** 20 віртуальних робітників, 500 палет, перевірка інваріанта `RAM == PostgreSQL == очікуване без дублів`.
+- [x] **«Симулятор цеху» (E2E тест):** `FactoryFloorSimulatorTests` — 20 віртуальних робітників, 500 палет, 3 операції, 50 дублів, інваріант `RAM == PostgreSQL == очікуване без дублів` та холодне відновлення.
 
 ### Етап 3: Розширений облік (v0.3+)
 - [ ] Перехресне підтвердження етапів (ВТК / склад) та облік браку по виконавцю.
@@ -42,8 +43,7 @@
 ## 3. Нюанси, ризики та відкриті питання
 
 ### Відкриті питання
-1. Формат першого інтерфейсу для тестів: Swagger / Postman / проста вебсторінка для симуляції QR-сканера?
-2. Модель розрахунку КПІ при постійній зміні типу робіт одним працівником протягом зміни (наприклад, складання → пакування; винесено на дослідження в окремий чат).
+1. Модель розрахунку КПІ при постійній зміні типу робіт одним працівником протягом зміни (наприклад, складання → пакування; винесено на дослідження в окремий чат).
 
 ### Середовище розробки (налаштовано)
 * **Docker:** `29.10.1` (Compose `v5.8.1`, демон працює) → використовуємо для dev-БД та `Testcontainers.PostgreSql`.
@@ -75,3 +75,4 @@
 * **2026-12-17:** Створено `KpiSystem.slnx` (.NET 10) у гілці `dev`: реалізовано `KpiSystem.Domain` (`Models`, `KpiCalculator`), `KpiSystem.Storage` (`ShiftBoardCache`), інтерактивну консоль `KpiSystem.Cli` з логами в реальному часі та `KpiSystem.UnitTests` (11/11 тестів пройдено).
 * **2026-12-17:** Крок 2 виконано: додано `PostgresKpiRepository` (`Npgsql` + `Dapper`), `KpiEngineService`, підключено `KpiSystem.Cli` до живого PostgreSQL (прогрів кешу, QR-скани, `sales_ledger`, зміна прайсу, перемикання змін) та створено `KpiSystem.IntegrationTests` (`Testcontainers.PostgreSql`, 6/6 тестів пройдено).
 * **2026-12-17:** Створено Obsidian-павутину `context-vault/` (14 нотаток + `graph.json`), зафіксовано робочі правила (`RULES.md`: self-documenting код без коментарів, мінімалістичні коміти `Added features for ...`, відповіді з варіантами/питаннями та оцінкою швидкодії й рентабельності), зафіксовано головну мету (гнучкий облік при постійній зміні типу робіт) і синхронізовано `PROJECT_CONTEXT.md` та `PROJECT_STATUS.md`.
+* **2026-12-17:** Крок 3 виконано: додано `KpiSystem.Ingestion` (`SlidingWindowPaceLimiter`, `ScanIngestionService`), `KpiSystem.Api` (Minimal API, SignalR `KpiBoardHub`, симулятор QR-сканера та Live табло `wwwroot/index.html`), розширено `PostgresKpiRepository` методом `AddPalletAsync` та додано `ApiIntegrationTests` і E2E «Симулятор цеху» `FactoryFloorSimulatorTests` (20 робітників × 500 палет). Пройшли всі 16 unit-тестів і 11 інтеграційних тестів на `Testcontainers.PostgreSql`.
