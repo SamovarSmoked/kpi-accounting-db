@@ -17,10 +17,12 @@ updated: 2026-12-17
 
 ## Поточна реалізація в коді (.NET 10, `KpiSystem.slnx`)
 - `src/KpiSystem.Domain/` — `Models.cs`, `KpiCalculator.cs`.
+- `src/KpiSystem.Ingestion/` — `PaceLimiter.cs` (`SlidingWindowPaceLimiter`), `ScanIngestionService.cs`.
 - `src/KpiSystem.Storage/` — `ShiftBoardCache.cs`, `PostgresKpiRepository.cs`, `KpiEngineService.cs`.
+- `src/KpiSystem.Api/` — `Program.cs` (Minimal API), `KpiBoardHub.cs` (SignalR), `Contracts.cs`, `ShiftCacheWarmUpHostedService.cs`, `wwwroot/index.html` (тестовий QR-сканер + Live табло).
 - `src/KpiSystem.Cli/` — `Program.cs`: живий CLI поверх БД (`add-worker`, `add-op`, `scan`, `board`, `shift-next`, `sales_ledger`, зміна прайсу).
-- `tests/KpiSystem.UnitTests/` — 11/11 unit-тестів (`KpiCalculatorTests`, `ShiftBoardCacheTests`).
-- `tests/KpiSystem.IntegrationTests/` — 6/6 тестів на `Testcontainers.PostgreSql` (`PostgresKpiIntegrationTests`).
+- `tests/KpiSystem.UnitTests/` — 16/16 unit-тестів (`KpiCalculatorTests`, `ShiftBoardCacheTests`, `PaceLimiterTests`).
+- `tests/KpiSystem.IntegrationTests/` — 11/11 тестів на `Testcontainers.PostgreSql` (`PostgresKpiIntegrationTests`, `ApiIntegrationTests`, `FactoryFloorSimulatorTests`).
 
 ## Потік однієї події (QR-скан палети)
 1. Сканер або стенд надсилає `PalletId`, `EmployeeId`, `OperationId` у `5_api/rest`.
