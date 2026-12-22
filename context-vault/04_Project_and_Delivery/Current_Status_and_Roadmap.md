@@ -8,7 +8,7 @@ updated: 2026-12-22
 
 # Поточний статус і Roadmap (5 фаз)
 
-**Поточний стан (2026-12-22):** Фундамент MVP і Docker/CI готові (`Domain`, `Storage` + RAM `ShiftBoardCache`, `Ingestion` + `SlidingWindowPaceLimiter`, `Api` + SignalR, `Cli`, `Dockerfile`, GitHub Actions CI, 16 unit + 11 `Testcontainers` тестів). Тимчасову HTML-заглушку `wwwroot/index.html` видалено.
+**Поточний стан (2026-12-22):** Фазу 1 (основний розрахунок КПІ `EarnedHours` + `KpiMultiplier`, дрібні задачі `auxiliary_tasks`, `operation_version`, API/SignalR контракти) реалізовано на `dev` (`f4ad6fc`). Створено 2 гілки для порівняння політики Time-Box: `dev-kpi-aux-ratio` (15% зміни) та `dev-kpi-aux-fixed-60m` (фіксовані 60 хв). `KpiSystem.Cli` збережено як діагностичний інструмент.
 **Бачення:** максимально готова «під ключ» система виробничого обліку й КПІ, яку можна розгорнути однією командою на будь-якому сервері з підтримкою Docker / .NET 10 / PostgreSQL 16 (через `Caddy`/`Nginx` + HTTPS, а не localhost-заглушку) та інтегрувати в існуючу БД компанії.
 
 ## Завершений фундамент (MVP)
@@ -18,11 +18,12 @@ updated: 2026-12-22
 
 ## Порядок реалізації (5 фаз)
 
-### Фаза 1 — Основний розрахунок КПІ та контракти (ПЕРЕД UI)
-- [ ] `1.1` `EarnedHoursCalculator` + зведений КПІ зміни `ShiftKpiSummary` + погодинний коефіцієнт `KpiMultiplier` ([[KPI_Decomposition_and_Formulas]]).
-- [ ] `1.2` Контур дрібних задач (`auxiliary_task_catalog`, `auxiliary_work_logs`, Time-Box ліміт + підтвердження майстра).
-- [ ] `1.3` Збереження `operation_version` у `scan_events` (історична незмінність розрахунків).
-- [ ] `1.4` Стабільні REST/SignalR контракти під фронтенд (`/api/board`, `/api/payroll/shift`, `/api/auxiliary/*`, OpenAPI/Swagger).
+### Фаза 1 — Основний розрахунок КПІ та контракти (ЗАВЕРШЕНО, на порівнянні гілок)
+- [x] `1.1` `EarnedHoursCalculator` + зведений КПІ зміни `ShiftKpiSummary` + погодинний коефіцієнт `KpiMultiplier` ([[KPI_Decomposition_and_Formulas]]).
+- [x] `1.2` Контур дрібних задач (`auxiliary_task_catalog`, `auxiliary_work_logs`, Time-Box ліміт + підтвердження майстра).
+- [x] `1.3` Збереження `operation_version` у `scan_events` (історична незмінність розрахунків).
+- [x] `1.4` Стабільні REST/SignalR контракти під фронтенд (`/api/board`, `/api/payroll/shift`, `/api/auxiliary/*`, подія `AuxiliaryUpdated`; OpenAPI/Swagger можна додати разом із Фазою 2).
+- [x] **Гілки порівняння Time-Box:** `dev-kpi-aux-ratio` (15% зміни: 72/90/108 хв, 23/23 unit) vs `dev-kpi-aux-fixed-60m` (фіксовано 60 хв, 23/23 unit).
 
 ### Фаза 2 — Веб-інтерфейс React + TypeScript + Vite + Tailwind та Turnkey-сервер
 - [ ] `2.1` SPA `src/kpi-web/` (компілюється в статику всередину `KpiSystem.Api`): **Термінал робітника** (QR/планшет), **TV-табло цеху**, **Кабінет майстра**.
@@ -44,8 +45,8 @@ updated: 2026-12-22
 - [ ] `5.2` E2E «Симулятор шахраїв» у `Testcontainers.PostgreSql` (7 векторів атак).
 
 ## Відкриті питання
-1. Залишати `KpiSystem.Cli` як діагностичний інструмент чи видалити після запуску React UI?
-2. Точна шкала `KpiMultiplier` (наприклад, `0.8x`–`1.4x`) та дефолтний Time-Box ліміт дрібних задач (15% зміни чи 60 хв) перед стартом Фази 1.
+1. Вибір переможця між `dev-kpi-aux-ratio` (15% зміни) та `dev-kpi-aux-fixed-60m` (фіксовані 60 хв) для злиття в `dev` після прогону `Testcontainers`-тестів.
+2. Залишити `KpiSystem.Cli` назавжди чи переглянути після запуску React UI (`src/kpi-web/`).
 
 ## Зв'язки
 - [[00_INDEX]]
