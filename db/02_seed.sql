@@ -47,3 +47,9 @@ SELECT
     END,
     'in_production'
 FROM generate_series(1, 30) AS pallet_number;
+
+INSERT INTO auxiliary_task_catalog (code, name, is_micro_task, fixed_minutes, requires_approval) VALUES
+    ('AUX-TRAY',  'Прийом та розкладання тари',   TRUE,  10.00, FALSE),
+    ('AUX-SETUP', 'Переналагодження робочої лінії', TRUE,  15.00, FALSE),
+    ('AUX-CLEAN', 'Прибирання робочого місця',      FALSE,  0.00, FALSE),
+    ('AUX-HELP',  'Допомога інженеру / дрібний ремонт', FALSE, 0.00, FALSE);

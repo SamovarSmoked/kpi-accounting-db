@@ -18,6 +18,12 @@ var minIntervalSeconds = paceSection.GetValue("MinimumIntervalSeconds", 2d);
 var maxScansPerWindow = paceSection.GetValue("MaxScansPerWindow", 20);
 var windowSeconds = paceSection.GetValue("WindowSeconds", 60d);
 
+var timeBoxSection = builder.Configuration.GetSection("AuxiliaryTimeBox");
+var timeBoxMode = timeBoxSection.GetValue("Mode", "shift_ratio");
+var shiftRatio = timeBoxSection.GetValue("ShiftRatio", 0.15m);
+var fixedMinutes = timeBoxSection.GetValue("FixedMinutes", 60m);
+var standardShiftHours = timeBoxSection.GetValue("StandardShiftHours", 8m);
+
 builder.Services.AddSingleton<IKpiRepository>(_ => new PostgresKpiRepository(connectionString));
 builder.Services.AddSingleton<IShiftBoardCache>(_ => new ShiftBoardCache());
 builder.Services.AddSingleton<KpiEngineService>();
@@ -25,6 +31,11 @@ builder.Services.AddSingleton<IPaceLimiter>(_ => new SlidingWindowPaceLimiter(ne
     TimeSpan.FromSeconds(minIntervalSeconds),
     maxScansPerWindow,
     TimeSpan.FromSeconds(windowSeconds))));
+builder.Services.AddSingleton<KpiMultiplierPolicy>(_ => new KpiMultiplierPolicy(StandardShiftHours: standardShiftHours));
+builder.Services.AddSingleton<IAuxiliaryTimeBoxPolicy>(_ =>
+    string.Equals(timeBoxMode, "fixed_minutes", StringComparison.OrdinalIgnoreCase)
+        ? new FixedMinutesTimeBoxPolicy(fixedMinutes)
+        : new ShiftRatioTimeBoxPolicy(shiftRatio));
 builder.Services.AddSingleton<ScanIngestionService>();
 builder.Services.AddHostedService<ShiftCacheWarmUpHostedService>();
 builder.Services.AddSignalR();
@@ -36,17 +47,24 @@ app.UseStaticFiles();
 
 app.MapHub<KpiBoardHub>("/hubs/kpi-board");
 
-app.MapGet("/api/health", (IShiftBoardCache cache) =>
-    Results.Ok(new { status = "ok", activeShiftId = cache.ActiveShiftId }));
+app.MapGet("/api/health", (IShiftBoardCache cache, IAuxiliaryTimeBoxPolicy timeBoxPolicy) =>
+    Results.Ok(new
+    {
+        status = "ok",
+        activeShiftId = cache.ActiveShiftId,
+        timeBoxPolicy = timeBoxPolicy.PolicyName
+    }));
 
 app.MapGet("/api/board", async (
     IKpiRepository repository,
     IShiftBoardCache cache,
+    KpiMultiplierPolicy multiplierPolicy,
     CancellationToken cancellationToken) =>
 {
     var activeShift = await repository.GetActiveShiftAsync(cancellationToken);
     var employees = await repository.GetEmployeesAsync(cancellationToken);
     var operations = await repository.GetOperationsAsync(cancellationToken);
+    var auxiliaryLogs = await repository.GetShiftAuxiliaryLogsAsync(activeShift.Id, cancellationToken: cancellationToken);
     var salesSummary = await repository.GetSalesSummaryAsync(activeShift.Id, cancellationToken);
 
     var employeeById = employees.ToDictionary(employee => employee.Id);
@@ -93,7 +111,241 @@ app.MapGet("/api/board", async (
         .ThenBy(row => row.OperationCode, StringComparer.OrdinalIgnoreCase)
         .ToList();
 
-    return Results.Ok(new ShiftBoardResponse(activeShift, orderedRows, salesSummary));
+    var employeeSummaries = BuildEmployeePayrollRows(
+        employees,
+        operations,
+        snapshot,
+        auxiliaryLogs,
+        hoursWorked,
+        multiplierPolicy,
+        baseHourlyRate: null);
+
+    return Results.Ok(new ShiftBoardResponse(activeShift, orderedRows, salesSummary, employeeSummaries));
+});
+
+app.MapGet("/api/payroll/shift", async (
+    decimal? baseHourlyRate,
+    IKpiRepository repository,
+    IShiftBoardCache cache,
+    KpiMultiplierPolicy multiplierPolicy,
+    IAuxiliaryTimeBoxPolicy timeBoxPolicy,
+    CancellationToken cancellationToken) =>
+{
+    if (baseHourlyRate.HasValue && baseHourlyRate.Value < 0m)
+    {
+        return Results.BadRequest(new { error = "baseHourlyRate не може бути від'ємним." });
+    }
+
+    var activeShift = await repository.GetActiveShiftAsync(cancellationToken);
+    var employees = await repository.GetEmployeesAsync(cancellationToken);
+    var operations = await repository.GetOperationsAsync(cancellationToken);
+    var auxiliaryLogs = await repository.GetShiftAuxiliaryLogsAsync(activeShift.Id, cancellationToken: cancellationToken);
+    var snapshot = cache.GetBoardSnapshot();
+    var hoursWorked = Math.Max(1m, (decimal)(DateTimeOffset.UtcNow - activeShift.StartedAt).TotalHours);
+
+    var payrollRows = BuildEmployeePayrollRows(
+        employees,
+        operations,
+        snapshot,
+        auxiliaryLogs,
+        hoursWorked,
+        multiplierPolicy,
+        baseHourlyRate);
+
+    return Results.Ok(new ShiftPayrollResponse(
+        activeShift,
+        timeBoxPolicy.PolicyName,
+        timeBoxPolicy.GetAllowedAutoMinutes(multiplierPolicy.StandardShiftHours),
+        payrollRows));
+});
+
+app.MapGet("/api/auxiliary/tasks", async (IKpiRepository repository, CancellationToken cancellationToken) =>
+    Results.Ok(await repository.GetAuxiliaryTasksAsync(cancellationToken)));
+
+app.MapGet("/api/auxiliary/logs", async (
+    int? shiftId,
+    int? employeeId,
+    IKpiRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    var targetShiftId = shiftId ?? (await repository.GetActiveShiftAsync(cancellationToken)).Id;
+    var logs = await repository.GetShiftAuxiliaryLogsAsync(targetShiftId, employeeId, cancellationToken);
+    return Results.Ok(logs);
+});
+
+app.MapPost("/api/auxiliary/start", async (
+    StartAuxiliaryRequest request,
+    IKpiRepository repository,
+    IHubContext<KpiBoardHub> hubContext,
+    CancellationToken cancellationToken) =>
+{
+    if (string.IsNullOrWhiteSpace(request.BadgeCode) || string.IsNullOrWhiteSpace(request.TaskCode))
+    {
+        return Results.BadRequest(new { error = "BadgeCode та TaskCode є обов'язковими." });
+    }
+
+    var shift = await repository.GetActiveShiftAsync(cancellationToken);
+    var employee = await repository.GetEmployeeByBadgeAsync(request.BadgeCode, cancellationToken);
+    if (employee is null || !employee.IsActive)
+    {
+        return Results.NotFound(new { error = $"Робітника {request.BadgeCode} не знайдено." });
+    }
+
+    var task = await repository.GetAuxiliaryTaskByCodeAsync(request.TaskCode, cancellationToken);
+    if (task is null || !task.IsActive)
+    {
+        return Results.NotFound(new { error = $"Допоміжну задачу {request.TaskCode} не знайдено." });
+    }
+
+    if (task.IsMicroTask)
+    {
+        return Results.BadRequest(new { error = "Мікро-задачі фіксуються через /api/auxiliary/micro-task." });
+    }
+
+    var existingActive = await repository.GetActiveAuxiliarySessionAsync(shift.Id, employee.Id, cancellationToken);
+    if (existingActive is not null)
+    {
+        return Results.Conflict(new { error = $"У працівника {employee.BadgeCode} вже є активна сесія (ID={existingActive.Id})." });
+    }
+
+    var started = await repository.StartAuxiliarySessionAsync(shift.Id, employee.Id, task.Id, DateTimeOffset.UtcNow, cancellationToken);
+    await hubContext.Clients.All.SendAsync("AuxiliaryUpdated", started, cancellationToken);
+    return Results.Ok(started);
+});
+
+app.MapPost("/api/auxiliary/stop", async (
+    StopAuxiliaryRequest request,
+    IKpiRepository repository,
+    IAuxiliaryTimeBoxPolicy timeBoxPolicy,
+    KpiMultiplierPolicy multiplierPolicy,
+    IHubContext<KpiBoardHub> hubContext,
+    CancellationToken cancellationToken) =>
+{
+    if (string.IsNullOrWhiteSpace(request.BadgeCode))
+    {
+        return Results.BadRequest(new { error = "BadgeCode є обов'язковим." });
+    }
+
+    var shift = await repository.GetActiveShiftAsync(cancellationToken);
+    var employee = await repository.GetEmployeeByBadgeAsync(request.BadgeCode, cancellationToken);
+    if (employee is null || !employee.IsActive)
+    {
+        return Results.NotFound(new { error = $"Робітника {request.BadgeCode} не знайдено." });
+    }
+
+    var activeSession = await repository.GetActiveAuxiliarySessionAsync(shift.Id, employee.Id, cancellationToken);
+    if (activeSession is null)
+    {
+        return Results.NotFound(new { error = $"У працівника {employee.BadgeCode} немає активної сесії." });
+    }
+
+    var tasks = await repository.GetAuxiliaryTasksAsync(cancellationToken);
+    var task = tasks.First(item => item.Id == activeSession.TaskId);
+    var existingLogs = await repository.GetShiftAuxiliaryLogsAsync(shift.Id, employee.Id, cancellationToken);
+    var existingMinutes = existingLogs
+        .Where(log => log.Id != activeSession.Id &&
+                      !string.Equals(log.Status, "rejected", StringComparison.OrdinalIgnoreCase) &&
+                      !string.Equals(log.Status, "in_progress", StringComparison.OrdinalIgnoreCase))
+        .Sum(log => log.DurationMinutes);
+
+    var endedAt = DateTimeOffset.UtcNow;
+    var durationMinutes = Math.Max(0.01m, Math.Round((decimal)(endedAt - activeSession.StartedAt).TotalMinutes, 2));
+    var status = EarnedHoursCalculator.DetermineAuxiliaryStatus(
+        task,
+        existingMinutes,
+        durationMinutes,
+        multiplierPolicy.StandardShiftHours,
+        timeBoxPolicy);
+
+    var completed = await repository.CompleteAuxiliarySessionAsync(
+        activeSession.Id,
+        endedAt,
+        durationMinutes,
+        status,
+        cancellationToken);
+
+    await hubContext.Clients.All.SendAsync("AuxiliaryUpdated", completed, cancellationToken);
+    return Results.Ok(completed);
+});
+
+app.MapPost("/api/auxiliary/micro-task", async (
+    MicroTaskRequest request,
+    IKpiRepository repository,
+    IAuxiliaryTimeBoxPolicy timeBoxPolicy,
+    KpiMultiplierPolicy multiplierPolicy,
+    IHubContext<KpiBoardHub> hubContext,
+    CancellationToken cancellationToken) =>
+{
+    if (string.IsNullOrWhiteSpace(request.BadgeCode) || string.IsNullOrWhiteSpace(request.TaskCode))
+    {
+        return Results.BadRequest(new { error = "BadgeCode та TaskCode є обов'язковими." });
+    }
+
+    var shift = await repository.GetActiveShiftAsync(cancellationToken);
+    var employee = await repository.GetEmployeeByBadgeAsync(request.BadgeCode, cancellationToken);
+    if (employee is null || !employee.IsActive)
+    {
+        return Results.NotFound(new { error = $"Робітника {request.BadgeCode} не знайдено." });
+    }
+
+    var task = await repository.GetAuxiliaryTaskByCodeAsync(request.TaskCode, cancellationToken);
+    if (task is null || !task.IsActive)
+    {
+        return Results.NotFound(new { error = $"Допоміжну задачу {request.TaskCode} не знайдено." });
+    }
+
+    if (!task.IsMicroTask)
+    {
+        return Results.BadRequest(new { error = "Ця задача виконується у режимі Start/Stop сесії." });
+    }
+
+    var existingLogs = await repository.GetShiftAuxiliaryLogsAsync(shift.Id, employee.Id, cancellationToken);
+    var existingMinutes = existingLogs
+        .Where(log => !string.Equals(log.Status, "rejected", StringComparison.OrdinalIgnoreCase) &&
+                      !string.Equals(log.Status, "in_progress", StringComparison.OrdinalIgnoreCase))
+        .Sum(log => log.DurationMinutes);
+
+    var status = EarnedHoursCalculator.DetermineAuxiliaryStatus(
+        task,
+        existingMinutes,
+        task.FixedMinutes,
+        multiplierPolicy.StandardShiftHours,
+        timeBoxPolicy);
+
+    var log = await repository.RecordMicroTaskLogAsync(
+        shift.Id,
+        employee.Id,
+        task.Id,
+        DateTimeOffset.UtcNow,
+        task.FixedMinutes,
+        status,
+        cancellationToken);
+
+    await hubContext.Clients.All.SendAsync("AuxiliaryUpdated", log, cancellationToken);
+    return Results.Ok(log);
+});
+
+app.MapPost("/api/auxiliary/{id:long}/approve", async (
+    long id,
+    ApproveAuxiliaryRequest request,
+    IKpiRepository repository,
+    IHubContext<KpiBoardHub> hubContext,
+    CancellationToken cancellationToken) =>
+{
+    if (string.IsNullOrWhiteSpace(request.ApprovedBy))
+    {
+        return Results.BadRequest(new { error = "ApprovedBy є обов'язковим." });
+    }
+
+    var newStatus = request.Approve ? "approved" : "rejected";
+    var updated = await repository.UpdateAuxiliaryLogStatusAsync(id, newStatus, request.ApprovedBy, cancellationToken);
+    if (updated is null)
+    {
+        return Results.NotFound(new { error = $"Запис допоміжної задачі {id} не знайдено." });
+    }
+
+    await hubContext.Clients.All.SendAsync("AuxiliaryUpdated", updated, cancellationToken);
+    return Results.Ok(updated);
 });
 
 app.MapPost("/api/scans", async (
@@ -281,6 +533,67 @@ app.MapGet("/api/sales/summary", async (
     Results.Ok(await repository.GetSalesSummaryAsync(shiftId, cancellationToken)));
 
 app.Run();
+
+static IReadOnlyList<EmployeePayrollRowDto> BuildEmployeePayrollRows(
+    IReadOnlyList<Employee> employees,
+    IReadOnlyList<Operation> operations,
+    IReadOnlyDictionary<int, IReadOnlyDictionary<int, OperationStats>> snapshot,
+    IReadOnlyList<AuxiliaryWorkLog> auxiliaryLogs,
+    decimal hoursWorked,
+    KpiMultiplierPolicy multiplierPolicy,
+    decimal? baseHourlyRate)
+{
+    var operationById = operations.ToDictionary(operation => operation.Id);
+    var logsByEmployee = auxiliaryLogs
+        .GroupBy(log => log.EmployeeId)
+        .ToDictionary(group => group.Key, group => (IReadOnlyList<AuxiliaryWorkLog>)group.ToList());
+
+    var activeEmployeeIds = snapshot.Keys
+        .Union(logsByEmployee.Keys)
+        .ToHashSet();
+
+    var results = new List<EmployeePayrollRowDto>();
+    foreach (var employee in employees.Where(item => activeEmployeeIds.Contains(item.Id)))
+    {
+        var entries = new List<OperationWorkEntry>();
+        if (snapshot.TryGetValue(employee.Id, out var opStatsMap))
+        {
+            foreach (var pair in opStatsMap)
+            {
+                if (operationById.TryGetValue(pair.Key, out var operation))
+                {
+                    entries.Add(new OperationWorkEntry(operation, pair.Value));
+                }
+            }
+        }
+
+        var employeeLogs = logsByEmployee.TryGetValue(employee.Id, out var foundLogs)
+            ? foundLogs
+            : [];
+
+        var summary = EarnedHoursCalculator.CalculateShiftSummary(
+            employee.Id,
+            hoursWorked,
+            entries,
+            employeeLogs,
+            multiplierPolicy);
+
+        decimal? estimatedPay = baseHourlyRate.HasValue
+            ? EarnedHoursCalculator.CalculateShiftPay(summary, baseHourlyRate.Value)
+            : null;
+
+        results.Add(new EmployeePayrollRowDto(
+            employee.Id,
+            employee.BadgeCode,
+            employee.FullName,
+            summary,
+            estimatedPay));
+    }
+
+    return results
+        .OrderBy(row => row.BadgeCode, StringComparer.OrdinalIgnoreCase)
+        .ToList();
+}
 
 public partial class Program
 {

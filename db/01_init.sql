@@ -58,8 +58,9 @@ CREATE TABLE scan_events (
     shift_id     INT            NOT NULL REFERENCES shifts(id),
     employee_id  INT            NOT NULL REFERENCES employees(id),
     operation_id INT            NOT NULL REFERENCES operations(id),
-    pallet_id    INT            NOT NULL REFERENCES pallets(id),
-    good_qty     NUMERIC(12, 2) NOT NULL CHECK (good_qty >= 0),
+    pallet_id         INT            NOT NULL REFERENCES pallets(id),
+    operation_version INT            NOT NULL DEFAULT 1,
+    good_qty          NUMERIC(12, 2) NOT NULL CHECK (good_qty >= 0),
     defect_qty   NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (defect_qty >= 0),
     event_type   VARCHAR(32)    NOT NULL DEFAULT 'scan'
                  CHECK (event_type IN ('scan', 'correction')),
@@ -144,3 +145,31 @@ CREATE TRIGGER trg_scan_events_stage_transition
     AFTER INSERT ON scan_events
     FOR EACH ROW
     EXECUTE FUNCTION fn_handle_pallet_stage_transition();
+
+CREATE TABLE auxiliary_task_catalog (
+    id                SERIAL PRIMARY KEY,
+    code              VARCHAR(64)   UNIQUE NOT NULL,
+    name              TEXT          NOT NULL,
+    is_micro_task     BOOLEAN       NOT NULL DEFAULT FALSE,
+    fixed_minutes     NUMERIC(8, 2) NOT NULL DEFAULT 0 CHECK (fixed_minutes >= 0),
+    requires_approval BOOLEAN       NOT NULL DEFAULT FALSE,
+    is_active         BOOLEAN       NOT NULL DEFAULT TRUE,
+    created_at        TIMESTAMPTZ   NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE auxiliary_work_logs (
+    id               BIGSERIAL PRIMARY KEY,
+    shift_id         INT           NOT NULL REFERENCES shifts(id),
+    employee_id      INT           NOT NULL REFERENCES employees(id),
+    task_id          INT           NOT NULL REFERENCES auxiliary_task_catalog(id),
+    started_at       TIMESTAMPTZ   NOT NULL,
+    ended_at         TIMESTAMPTZ,
+    duration_minutes NUMERIC(8, 2) NOT NULL DEFAULT 0 CHECK (duration_minutes >= 0),
+    status           VARCHAR(32)   NOT NULL DEFAULT 'in_progress'
+                     CHECK (status IN ('in_progress', 'auto_approved', 'pending_approval', 'approved', 'rejected')),
+    approved_by      TEXT,
+    created_at       TIMESTAMPTZ   NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_auxiliary_work_logs_shift_emp
+    ON auxiliary_work_logs (shift_id, employee_id);

@@ -83,6 +83,7 @@ public sealed class KpiEngineService
                 goodQty,
                 defectQty,
                 scannedAtUtc,
+                operation.Version,
                 cancellationToken);
         }
         catch (PostgresException postgresException) when (postgresException.SqlState == PostgresErrorCodes.UniqueViolation)

@@ -30,6 +30,20 @@ public sealed record CreatePalletRequest(
 
 public sealed record UpdateProductPriceRequest(decimal SalePrice);
 
+public sealed record StartAuxiliaryRequest(
+    string BadgeCode,
+    string TaskCode);
+
+public sealed record StopAuxiliaryRequest(string BadgeCode);
+
+public sealed record MicroTaskRequest(
+    string BadgeCode,
+    string TaskCode);
+
+public sealed record ApproveAuxiliaryRequest(
+    string ApprovedBy,
+    bool Approve = true);
+
 public sealed record BoardRowDto(
     int EmployeeId,
     string BadgeCode,
@@ -45,10 +59,24 @@ public sealed record BoardRowDto(
     decimal QualityFactor,
     DateTimeOffset LastScanAt);
 
+public sealed record EmployeePayrollRowDto(
+    int EmployeeId,
+    string BadgeCode,
+    string EmployeeName,
+    ShiftKpiSummary Summary,
+    decimal? EstimatedPay);
+
+public sealed record ShiftPayrollResponse(
+    Shift ActiveShift,
+    string TimeBoxPolicy,
+    decimal AllowedAutoAuxiliaryMinutes,
+    IReadOnlyList<EmployeePayrollRowDto> Employees);
+
 public sealed record ShiftBoardResponse(
     Shift ActiveShift,
     IReadOnlyList<BoardRowDto> Rows,
-    SalesSummary SalesSummary);
+    SalesSummary SalesSummary,
+    IReadOnlyList<EmployeePayrollRowDto>? EmployeeSummaries = null);
 
 public sealed record BoardUpdateNotification(
     int ShiftId,

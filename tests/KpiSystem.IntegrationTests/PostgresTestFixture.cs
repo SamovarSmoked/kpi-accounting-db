@@ -35,7 +35,7 @@ public sealed class PostgresTestFixture : IAsyncLifetime
     public async Task ResetToSeedAsync()
     {
         const string truncateSql = """
-            TRUNCATE TABLE sales_ledger, scan_events, pallets, operations, employees, shifts, products
+            TRUNCATE TABLE auxiliary_work_logs, auxiliary_task_catalog, sales_ledger, scan_events, pallets, operations, employees, shifts, products
             RESTART IDENTITY CASCADE;
             """;
 

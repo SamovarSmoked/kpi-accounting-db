@@ -87,3 +87,41 @@ public sealed record ScanOutcome(
     OperationStats? UpdatedStats,
     KpiResult? Kpi,
     SaleEntry? Sale);
+
+public sealed record AuxiliaryTask(
+    int Id,
+    string Code,
+    string Name,
+    bool IsMicroTask,
+    decimal FixedMinutes,
+    bool RequiresApproval,
+    bool IsActive = true);
+
+public sealed record AuxiliaryWorkLog(
+    long Id,
+    int ShiftId,
+    int EmployeeId,
+    int TaskId,
+    DateTimeOffset StartedAt,
+    DateTimeOffset? EndedAt,
+    decimal DurationMinutes,
+    string Status,
+    string? ApprovedBy);
+
+public sealed record OperationWorkEntry(
+    Operation Operation,
+    OperationStats Stats);
+
+public sealed record ShiftKpiSummary(
+    int EmployeeId,
+    decimal ShiftHours,
+    decimal ProductionHours,
+    decimal ApprovedAuxiliaryHours,
+    decimal PendingAuxiliaryHours,
+    decimal EarnedHours,
+    decimal WeightedEarnedHours,
+    decimal TotalGoodQty,
+    decimal TotalDefectQty,
+    decimal QualityFactor,
+    decimal ShiftEfficiency,
+    decimal KpiMultiplier);

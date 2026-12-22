@@ -21,9 +21,17 @@ public interface IKpiRepository
     Task<IReadOnlyList<Product>> GetProductsAsync(CancellationToken cancellationToken = default);
     Task<Product?> UpdateProductPriceAsync(string sku, decimal newSalePrice, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ShiftBoardRow>> GetShiftAggregatesAsync(int shiftId, CancellationToken cancellationToken = default);
-    Task<long> InsertScanEventAsync(int shiftId, int employeeId, int operationId, int palletId, decimal goodQty, decimal defectQty, DateTimeOffset scannedAt, CancellationToken cancellationToken = default);
+    Task<long> InsertScanEventAsync(int shiftId, int employeeId, int operationId, int palletId, decimal goodQty, decimal defectQty, DateTimeOffset scannedAt, int operationVersion = 1, CancellationToken cancellationToken = default);
     Task<SaleEntry?> GetSaleByScanEventIdAsync(long scanEventId, CancellationToken cancellationToken = default);
     Task<SalesSummary> GetSalesSummaryAsync(int? shiftId = null, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<AuxiliaryTask>> GetAuxiliaryTasksAsync(CancellationToken cancellationToken = default);
+    Task<AuxiliaryTask?> GetAuxiliaryTaskByCodeAsync(string code, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<AuxiliaryWorkLog>> GetShiftAuxiliaryLogsAsync(int shiftId, int? employeeId = null, CancellationToken cancellationToken = default);
+    Task<AuxiliaryWorkLog?> GetActiveAuxiliarySessionAsync(int shiftId, int employeeId, CancellationToken cancellationToken = default);
+    Task<AuxiliaryWorkLog> StartAuxiliarySessionAsync(int shiftId, int employeeId, int taskId, DateTimeOffset startedAt, CancellationToken cancellationToken = default);
+    Task<AuxiliaryWorkLog?> CompleteAuxiliarySessionAsync(long logId, DateTimeOffset endedAt, decimal durationMinutes, string status, CancellationToken cancellationToken = default);
+    Task<AuxiliaryWorkLog> RecordMicroTaskLogAsync(int shiftId, int employeeId, int taskId, DateTimeOffset occurredAt, decimal durationMinutes, string status, CancellationToken cancellationToken = default);
+    Task<AuxiliaryWorkLog?> UpdateAuxiliaryLogStatusAsync(long logId, string status, string approvedBy, CancellationToken cancellationToken = default);
 }
 
 public sealed class PostgresKpiRepository : IKpiRepository
@@ -466,11 +474,12 @@ public sealed class PostgresKpiRepository : IKpiRepository
         decimal goodQty,
         decimal defectQty,
         DateTimeOffset scannedAt,
+        int operationVersion = 1,
         CancellationToken cancellationToken = default)
     {
         const string sql = """
-            INSERT INTO scan_events (shift_id, employee_id, operation_id, pallet_id, good_qty, defect_qty, event_type, scanned_at)
-            VALUES (@ShiftId, @EmployeeId, @OperationId, @PalletId, @GoodQty, @DefectQty, 'scan', @ScannedAt)
+            INSERT INTO scan_events (shift_id, employee_id, operation_id, pallet_id, operation_version, good_qty, defect_qty, event_type, scanned_at)
+            VALUES (@ShiftId, @EmployeeId, @OperationId, @PalletId, @OperationVersion, @GoodQty, @DefectQty, 'scan', @ScannedAt)
             RETURNING id;
             """;
 
@@ -483,6 +492,7 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 EmployeeId = employeeId,
                 OperationId = operationId,
                 PalletId = palletId,
+                OperationVersion = operationVersion,
                 GoodQty = goodQty,
                 DefectQty = defectQty,
                 ScannedAt = scannedAt.UtcDateTime
@@ -530,6 +540,252 @@ public sealed class PostgresKpiRepository : IKpiRepository
         await using var connection = await OpenConnectionAsync(cancellationToken);
         return await connection.QuerySingleAsync<SalesSummary>(
             new CommandDefinition(sql, new { ShiftId = shiftId }, cancellationToken: cancellationToken));
+    }
+
+    public async Task<IReadOnlyList<AuxiliaryTask>> GetAuxiliaryTasksAsync(CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT
+                id AS Id,
+                code AS Code,
+                name AS Name,
+                is_micro_task AS IsMicroTask,
+                fixed_minutes AS FixedMinutes,
+                requires_approval AS RequiresApproval,
+                is_active AS IsActive
+            FROM auxiliary_task_catalog
+            ORDER BY id;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        var rows = await connection.QueryAsync<AuxiliaryTask>(new CommandDefinition(sql, cancellationToken: cancellationToken));
+        return rows.AsList();
+    }
+
+    public async Task<AuxiliaryTask?> GetAuxiliaryTaskByCodeAsync(string code, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT
+                id AS Id,
+                code AS Code,
+                name AS Name,
+                is_micro_task AS IsMicroTask,
+                fixed_minutes AS FixedMinutes,
+                requires_approval AS RequiresApproval,
+                is_active AS IsActive
+            FROM auxiliary_task_catalog
+            WHERE UPPER(code) = UPPER(@Code)
+            LIMIT 1;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleOrDefaultAsync<AuxiliaryTask>(
+            new CommandDefinition(sql, new { Code = code.Trim() }, cancellationToken: cancellationToken));
+    }
+
+    public async Task<IReadOnlyList<AuxiliaryWorkLog>> GetShiftAuxiliaryLogsAsync(
+        int shiftId,
+        int? employeeId = null,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT
+                id AS Id,
+                shift_id AS ShiftId,
+                employee_id AS EmployeeId,
+                task_id AS TaskId,
+                started_at AS StartedAt,
+                ended_at AS EndedAt,
+                duration_minutes AS DurationMinutes,
+                status AS Status,
+                approved_by AS ApprovedBy
+            FROM auxiliary_work_logs
+            WHERE shift_id = @ShiftId
+              AND (@EmployeeId IS NULL OR employee_id = @EmployeeId)
+            ORDER BY started_at, id;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        var rows = await connection.QueryAsync<AuxiliaryWorkLog>(
+            new CommandDefinition(sql, new { ShiftId = shiftId, EmployeeId = employeeId }, cancellationToken: cancellationToken));
+        return rows.AsList();
+    }
+
+    public async Task<AuxiliaryWorkLog?> GetActiveAuxiliarySessionAsync(
+        int shiftId,
+        int employeeId,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT
+                id AS Id,
+                shift_id AS ShiftId,
+                employee_id AS EmployeeId,
+                task_id AS TaskId,
+                started_at AS StartedAt,
+                ended_at AS EndedAt,
+                duration_minutes AS DurationMinutes,
+                status AS Status,
+                approved_by AS ApprovedBy
+            FROM auxiliary_work_logs
+            WHERE shift_id = @ShiftId
+              AND employee_id = @EmployeeId
+              AND status = 'in_progress'
+            ORDER BY started_at DESC
+            LIMIT 1;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleOrDefaultAsync<AuxiliaryWorkLog>(
+            new CommandDefinition(sql, new { ShiftId = shiftId, EmployeeId = employeeId }, cancellationToken: cancellationToken));
+    }
+
+    public async Task<AuxiliaryWorkLog> StartAuxiliarySessionAsync(
+        int shiftId,
+        int employeeId,
+        int taskId,
+        DateTimeOffset startedAt,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            INSERT INTO auxiliary_work_logs (shift_id, employee_id, task_id, started_at, ended_at, duration_minutes, status)
+            VALUES (@ShiftId, @EmployeeId, @TaskId, @StartedAt, NULL, 0, 'in_progress')
+            RETURNING
+                id AS Id,
+                shift_id AS ShiftId,
+                employee_id AS EmployeeId,
+                task_id AS TaskId,
+                started_at AS StartedAt,
+                ended_at AS EndedAt,
+                duration_minutes AS DurationMinutes,
+                status AS Status,
+                approved_by AS ApprovedBy;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleAsync<AuxiliaryWorkLog>(new CommandDefinition(
+            sql,
+            new
+            {
+                ShiftId = shiftId,
+                EmployeeId = employeeId,
+                TaskId = taskId,
+                StartedAt = startedAt.UtcDateTime
+            },
+            cancellationToken: cancellationToken));
+    }
+
+    public async Task<AuxiliaryWorkLog?> CompleteAuxiliarySessionAsync(
+        long logId,
+        DateTimeOffset endedAt,
+        decimal durationMinutes,
+        string status,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            UPDATE auxiliary_work_logs
+            SET ended_at = @EndedAt,
+                duration_minutes = @DurationMinutes,
+                status = @Status
+            WHERE id = @LogId
+              AND status = 'in_progress'
+            RETURNING
+                id AS Id,
+                shift_id AS ShiftId,
+                employee_id AS EmployeeId,
+                task_id AS TaskId,
+                started_at AS StartedAt,
+                ended_at AS EndedAt,
+                duration_minutes AS DurationMinutes,
+                status AS Status,
+                approved_by AS ApprovedBy;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleOrDefaultAsync<AuxiliaryWorkLog>(new CommandDefinition(
+            sql,
+            new
+            {
+                LogId = logId,
+                EndedAt = endedAt.UtcDateTime,
+                DurationMinutes = durationMinutes,
+                Status = status
+            },
+            cancellationToken: cancellationToken));
+    }
+
+    public async Task<AuxiliaryWorkLog> RecordMicroTaskLogAsync(
+        int shiftId,
+        int employeeId,
+        int taskId,
+        DateTimeOffset occurredAt,
+        decimal durationMinutes,
+        string status,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            INSERT INTO auxiliary_work_logs (shift_id, employee_id, task_id, started_at, ended_at, duration_minutes, status)
+            VALUES (@ShiftId, @EmployeeId, @TaskId, @OccurredAt, @OccurredAt, @DurationMinutes, @Status)
+            RETURNING
+                id AS Id,
+                shift_id AS ShiftId,
+                employee_id AS EmployeeId,
+                task_id AS TaskId,
+                started_at AS StartedAt,
+                ended_at AS EndedAt,
+                duration_minutes AS DurationMinutes,
+                status AS Status,
+                approved_by AS ApprovedBy;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleAsync<AuxiliaryWorkLog>(new CommandDefinition(
+            sql,
+            new
+            {
+                ShiftId = shiftId,
+                EmployeeId = employeeId,
+                TaskId = taskId,
+                OccurredAt = occurredAt.UtcDateTime,
+                DurationMinutes = durationMinutes,
+                Status = status
+            },
+            cancellationToken: cancellationToken));
+    }
+
+    public async Task<AuxiliaryWorkLog?> UpdateAuxiliaryLogStatusAsync(
+        long logId,
+        string status,
+        string approvedBy,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            UPDATE auxiliary_work_logs
+            SET status = @Status,
+                approved_by = @ApprovedBy
+            WHERE id = @LogId
+            RETURNING
+                id AS Id,
+                shift_id AS ShiftId,
+                employee_id AS EmployeeId,
+                task_id AS TaskId,
+                started_at AS StartedAt,
+                ended_at AS EndedAt,
+                duration_minutes AS DurationMinutes,
+                status AS Status,
+                approved_by AS ApprovedBy;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleOrDefaultAsync<AuxiliaryWorkLog>(new CommandDefinition(
+            sql,
+            new
+            {
+                LogId = logId,
+                Status = status,
+                ApprovedBy = approvedBy.Trim()
+            },
+            cancellationToken: cancellationToken));
     }
 
     private async Task<NpgsqlConnection> OpenConnectionAsync(CancellationToken cancellationToken)
