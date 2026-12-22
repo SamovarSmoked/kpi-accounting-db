@@ -1,1 +1,0 @@
-{"root":["./src/app.tsx","./src/main.tsx","./src/api/kpiapi.ts","./src/components/topnavbar.tsx","./src/hooks/usekpihub.ts","./src/types/kpi.ts","./src/views/shopboardview.tsx","./src/views/supervisorcabinetview.tsx","./src/views/workerterminalview.tsx"],"version":"5.9.3"}

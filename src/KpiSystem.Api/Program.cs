@@ -402,6 +402,41 @@ app.MapPost("/api/scans", async (
 app.MapGet("/api/employees", async (IKpiRepository repository, CancellationToken cancellationToken) =>
     Results.Ok(await repository.GetEmployeesAsync(cancellationToken)));
 
+app.MapGet("/api/employees/resolve", async (
+    string? code,
+    IKpiRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    if (string.IsNullOrWhiteSpace(code))
+    {
+        return Results.BadRequest(new { error = "Параметр code є обов'язковим." });
+    }
+
+    var employee = await repository.GetEmployeeByBadgeAsync(code, cancellationToken);
+    return employee is null
+        ? Results.NotFound(new { error = $"Робітника за кодом {code} не знайдено." })
+        : Results.Ok(employee);
+});
+
+app.MapPost("/api/employees/{id:int}/regenerate-qr", async (
+    int id,
+    IKpiRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    var employees = await repository.GetEmployeesAsync(cancellationToken);
+    var existing = employees.FirstOrDefault(item => item.Id == id);
+    if (existing is null)
+    {
+        return Results.NotFound(new { error = $"Робітника з ID {id} не знайдено." });
+    }
+
+    var newToken = WorkerQrTokenGenerator.Generate(existing.BadgeCode);
+    var updated = await repository.RegenerateEmployeeQrTokenAsync(id, newToken, cancellationToken);
+    return updated is null
+        ? Results.NotFound(new { error = $"Робітника з ID {id} не знайдено." })
+        : Results.Ok(updated);
+});
+
 app.MapPost("/api/employees", async (
     CreateEmployeeRequest request,
     IKpiRepository repository,

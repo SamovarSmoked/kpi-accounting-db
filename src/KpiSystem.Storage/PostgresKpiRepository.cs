@@ -12,6 +12,7 @@ public interface IKpiRepository
     Task<IReadOnlyList<Employee>> GetEmployeesAsync(CancellationToken cancellationToken = default);
     Task<Employee?> GetEmployeeByBadgeAsync(string badgeCode, CancellationToken cancellationToken = default);
     Task<Employee> AddEmployeeAsync(string badgeCode, string fullName, int? defaultShiftId, string roleTitle = "Оператор", CancellationToken cancellationToken = default);
+    Task<Employee?> RegenerateEmployeeQrTokenAsync(int employeeId, string newQrToken, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Operation>> GetOperationsAsync(CancellationToken cancellationToken = default);
     Task<Operation?> GetOperationByCodeAsync(string code, CancellationToken cancellationToken = default);
     Task<Operation> AddOperationAsync(string code, string name, decimal normPerHour, decimal kpiWeight, bool isPacking = false, bool isFinalSale = false, CancellationToken cancellationToken = default);
@@ -175,7 +176,8 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 badge_code AS BadgeCode,
                 default_shift_id AS DefaultShiftId,
                 role_title AS RoleTitle,
-                is_active AS IsActive
+                is_active AS IsActive,
+                qr_token AS QrToken
             FROM employees
             ORDER BY id;
             """;
@@ -194,9 +196,11 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 badge_code AS BadgeCode,
                 default_shift_id AS DefaultShiftId,
                 role_title AS RoleTitle,
-                is_active AS IsActive
+                is_active AS IsActive,
+                qr_token AS QrToken
             FROM employees
             WHERE UPPER(badge_code) = UPPER(@BadgeCode)
+               OR UPPER(qr_token) = UPPER(@BadgeCode)
             LIMIT 1;
             """;
 
@@ -212,16 +216,18 @@ public sealed class PostgresKpiRepository : IKpiRepository
         string roleTitle = "Оператор",
         CancellationToken cancellationToken = default)
     {
+        var qrToken = WorkerQrTokenGenerator.Generate(badgeCode);
         const string sql = """
-            INSERT INTO employees (full_name, badge_code, default_shift_id, role_title)
-            VALUES (@FullName, UPPER(@BadgeCode), @DefaultShiftId, @RoleTitle)
+            INSERT INTO employees (full_name, badge_code, qr_token, default_shift_id, role_title)
+            VALUES (@FullName, UPPER(@BadgeCode), @QrToken, @DefaultShiftId, @RoleTitle)
             RETURNING
                 id AS Id,
                 full_name AS FullName,
                 badge_code AS BadgeCode,
                 default_shift_id AS DefaultShiftId,
                 role_title AS RoleTitle,
-                is_active AS IsActive;
+                is_active AS IsActive,
+                qr_token AS QrToken;
             """;
 
         await using var connection = await OpenConnectionAsync(cancellationToken);
@@ -231,8 +237,39 @@ public sealed class PostgresKpiRepository : IKpiRepository
             {
                 FullName = fullName.Trim(),
                 BadgeCode = badgeCode.Trim(),
+                QrToken = qrToken,
                 DefaultShiftId = defaultShiftId,
                 RoleTitle = roleTitle
+            },
+            cancellationToken: cancellationToken));
+    }
+
+    public async Task<Employee?> RegenerateEmployeeQrTokenAsync(
+        int employeeId,
+        string newQrToken,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            UPDATE employees
+            SET qr_token = @QrToken
+            WHERE id = @EmployeeId
+            RETURNING
+                id AS Id,
+                full_name AS FullName,
+                badge_code AS BadgeCode,
+                default_shift_id AS DefaultShiftId,
+                role_title AS RoleTitle,
+                is_active AS IsActive,
+                qr_token AS QrToken;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleOrDefaultAsync<Employee>(new CommandDefinition(
+            sql,
+            new
+            {
+                EmployeeId = employeeId,
+                QrToken = newQrToken
             },
             cancellationToken: cancellationToken));
     }

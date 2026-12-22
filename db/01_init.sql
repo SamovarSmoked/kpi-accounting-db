@@ -19,12 +19,13 @@ CREATE TABLE shifts (
 
 CREATE TABLE employees (
     id               SERIAL PRIMARY KEY,
-    full_name        TEXT        NOT NULL,
-    badge_code       VARCHAR(64) UNIQUE NOT NULL,
-    default_shift_id INT         REFERENCES shifts(id),
-    role_title       TEXT        NOT NULL DEFAULT 'Оператор',
-    is_active        BOOLEAN     NOT NULL DEFAULT TRUE,
-    created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    full_name        TEXT         NOT NULL,
+    badge_code       VARCHAR(64)  UNIQUE NOT NULL,
+    qr_token         VARCHAR(128) UNIQUE NOT NULL DEFAULT ('KPIW:' || UPPER(SUBSTRING(MD5(RANDOM()::TEXT || CLOCK_TIMESTAMP()::TEXT) FROM 1 FOR 12))),
+    default_shift_id INT          REFERENCES shifts(id),
+    role_title       TEXT         NOT NULL DEFAULT 'Оператор',
+    is_active        BOOLEAN      NOT NULL DEFAULT TRUE,
+    created_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE operations (

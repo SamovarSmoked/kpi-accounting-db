@@ -21,7 +21,8 @@ public sealed record Employee(
     string BadgeCode,
     int? DefaultShiftId,
     string RoleTitle,
-    bool IsActive = true);
+    bool IsActive = true,
+    string QrToken = "");
 
 public sealed record Operation(
     int Id,
