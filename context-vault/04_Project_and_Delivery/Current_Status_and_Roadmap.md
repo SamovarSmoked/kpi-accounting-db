@@ -8,7 +8,7 @@ updated: 2026-12-22
 
 # Поточний статус і Roadmap (5 фаз)
 
-**Поточний стан (2026-12-22):** Фазу 1 (основний розрахунок КПІ `EarnedHours` + `KpiMultiplier`, дрібні задачі `auxiliary_tasks`, `operation_version`, API/SignalR контракти) реалізовано на `dev` (`f4ad6fc`). Створено 2 гілки для порівняння політики Time-Box: `dev-kpi-aux-ratio` (15% зміни) та `dev-kpi-aux-fixed-60m` (фіксовані 60 хв). `KpiSystem.Cli` збережено як діагностичний інструмент.
+**Поточний стан (2026-12-22):** Фазу 1 (основний розрахунок КПІ `EarnedHours` + `KpiMultiplier`, дрібні задачі `auxiliary_tasks`, `operation_version`, API/SignalR контракти) реалізовано на `dev` (`f4ad6fc`). Створено 2 гілки для порівняння політики Time-Box: `dev-kpi-aux-ratio` (15% зміни) та `dev-kpi-aux-fixed-60m` (фіксовані 60 хв). Подальша активна розробка ведеться на гілці `dev-kpi-aux-ratio`; гілку `dev-kpi-aux-fixed-60m` збережено для подальшого порівняння та перенесення каркасу UI за потреби. `KpiSystem.Cli` збережено як діагностичний інструмент.
 **Бачення:** максимально готова «під ключ» система виробничого обліку й КПІ, яку можна розгорнути однією командою на будь-якому сервері з підтримкою Docker / .NET 10 / PostgreSQL 16 (через `Caddy`/`Nginx` + HTTPS, а не localhost-заглушку) та інтегрувати в існуючу БД компанії.
 
 ## Завершений фундамент (MVP)
@@ -28,6 +28,7 @@ updated: 2026-12-22
 ### Фаза 2 — Веб-інтерфейс React + TypeScript + Vite + Tailwind та Turnkey-сервер
 - [ ] `2.1` SPA `src/kpi-web/` (компілюється в статику всередину `KpiSystem.Api`): **Термінал робітника** (QR/планшет), **TV-табло цеху**, **Кабінет майстра**.
 - [ ] `2.2` `docker-compose.prod.yml` із reverse proxy (`Caddy`/`Nginx` + HTTPS + env-конфіг) для запуску на будь-якому сервері.
+- [ ] `2.3` **Генератор QR-кодів для працівників та палет:** автогенерація QR-payload одразу при додаванні працівника в БД (`employees.badge_code` / підписаний QR) + генерація та друк бейджів/етикеток з кабінету майстра.
 
 ### Фаза 3 — Докручування антифроду після тестів ([[Antifraud_Controls]])
 - [ ] `3.1` Перехресне підтвердження обов'язкового попереднього етапу (`requires_previous_stage` у `rules_json`).
@@ -39,6 +40,7 @@ updated: 2026-12-22
 - [ ] `4.1` `ITelemetryAdapter` + `POST /api/telemetry` з ідемпотентністю по `external_event_id` + поштучний лічильник ([[Identification_and_Pallets]]).
 - [ ] `4.2` Поля `external_id` у довідниках для мапінгу з ERP/1C/SAP/Odoo.
 - [ ] `4.3` Transactional Outbox + `LISTEN/NOTIFY` + `FOR UPDATE SKIP LOCKED` ([[Realtime_Sync]]) + SQL-вітрини (`v_shift_payroll_summary`, `v_antifraud_alerts`, `v_material_balance`).
+- [ ] `4.4` **Інтеграція та синхронізація з периферією (Bluetooth / USB):** Bluetooth QR/штрих-код сканери (HID / Web Bluetooth / SPP) та Bluetooth термопринтери етикеток (ZPL / ESC-POS / TSPL) для миттєвого друку QR-бейджів працівників і наклейок на палети.
 
 ### Фаза 5 — `KpiSystem.Analytics` та «Симулятор шахраїв»
 - [ ] `5.1` Погодинні слоти (`hour_slot`) + детектор аномалій (батчинг у кінці зміни, сплески браку, ліміт дрібних задач).
