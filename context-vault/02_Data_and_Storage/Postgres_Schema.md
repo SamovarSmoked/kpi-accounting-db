@@ -13,7 +13,7 @@ PostgreSQL 16 — єдине джерело істини. Початкові д�
 ## Таблиці (9 сутностей)
 1. `products` (`id`, `sku`, `name`, `unit_cost`, `sale_price`, `is_active`) — довідник моделей і прайс.
 2. `shifts` (`id`, `shift_order`, `name`, `started_at`, `ended_at`, `is_active`) — робочі зміни.
-3. `employees` (`id`, `full_name`, `badge_code`, `default_shift_id`, `role_title`, `is_active`) — робітники.
+3. `employees` (`id`, `full_name`, `badge_code`, `qr_token` UNIQUE `KPIW:...`, `default_shift_id`, `role_title`, `is_active`) — робітники та персональні QR-токени ([[QR_Badges_and_TSPL_Printing]]).
 4. `operations` (`id`, `code`, `name`, `sequence_order`, `norm_per_hour`, `kpi_weight`, `is_packing`, `is_final_sale`, `rules_json` JSONB, `version`, `is_active`) — етапи та версіоновані формули ([[KPI_Decomposition_and_Formulas]]).
 5. `pallets` (`id`, `qr_code`, `product_id`, `planned_qty`, `status`: `in_production | packed | sold | scrapped`) — партії/палети ([[Identification_and_Pallets]]).
 6. `scan_events` (`id`, `shift_id`, `employee_id`, `operation_id`, `pallet_id`, `operation_version`, `good_qty`, `defect_qty`, `event_type`: `scan | correction`, `scanned_at`) — журнал фактів **append-only**.

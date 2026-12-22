@@ -30,6 +30,7 @@ Open-source система виробничого обліку та розрах
 
 ## 03. Домен, КПІ та антифрод (`03_Domain_and_Antifraud/`)
 - [[Identification_and_Pallets|Ідентифікація та QR-палети]] — коли працюєш із QR-палетами, партіями, тарою або життєвим циклом палети.
+- [[QR_Badges_and_TSPL_Printing|QR-бейджі працівників та TSPL-друк]] — коли працюєш із `qr_token`, режимом «2 піки» або Bluetooth/TSPL-принтерами.
 - [[Antifraud_Controls|Антифрод і чесний облік]] — коли реалізуєш захист від дублів, `PaceLimiter`, `append-only` чи баланс.
 - [[KPI_Decomposition_and_Formulas|Декомпозиція КПІ та формули]] — коли налаштовуєш формули КПІ, `rules_json`, нормативи чи брак.
 

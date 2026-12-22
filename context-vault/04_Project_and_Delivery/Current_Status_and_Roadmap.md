@@ -26,9 +26,9 @@ updated: 2026-12-22
 - [x] **Гілки порівняння Time-Box:** `dev-kpi-aux-ratio` (15% зміни: 72/90/108 хв, 23/23 unit) vs `dev-kpi-aux-fixed-60m` (фіксовано 60 хв, 23/23 unit).
 
 ### Фаза 2 — Веб-інтерфейс React + TypeScript + Vite + Tailwind та Turnkey-сервер
-- [ ] `2.1` SPA `src/kpi-web/` (компілюється в статику всередину `KpiSystem.Api`): **Термінал робітника** (QR/планшет), **TV-табло цеху**, **Кабінет майстра**.
+- [x] `2.1` SPA `src/kpi-web/` (компілюється в статику всередину `KpiSystem.Api`, multi-stage `Dockerfile` + GitHub Actions CI): **Термінал робітника** (QR/«2 піки»), **TV-табло цеху**, **Кабінет майстра**.
 - [ ] `2.2` `docker-compose.prod.yml` із reverse proxy (`Caddy`/`Nginx` + HTTPS + env-конфіг) для запуску на будь-якому сервері.
-- [ ] `2.3` **Генератор QR-кодів для працівників та палет:** автогенерація QR-payload одразу при додаванні працівника в БД (`employees.badge_code` / підписаний QR) + генерація та друк бейджів/етикеток з кабінету майстра.
+- [x] `2.3` **Генератор QR-кодів для працівників та палет:** `employees.qr_token` (`KPIW:...`), перевипуск/відкликання, `QrLabelModal`, автодрук при створенні ([[QR_Badges_and_TSPL_Printing]]).
 
 ### Фаза 3 — Докручування антифроду після тестів ([[Antifraud_Controls]])
 - [ ] `3.1` Перехресне підтвердження обов'язкового попереднього етапу (`requires_previous_stage` у `rules_json`).
@@ -40,7 +40,7 @@ updated: 2026-12-22
 - [ ] `4.1` `ITelemetryAdapter` + `POST /api/telemetry` з ідемпотентністю по `external_event_id` + поштучний лічильник ([[Identification_and_Pallets]]).
 - [ ] `4.2` Поля `external_id` у довідниках для мапінгу з ERP/1C/SAP/Odoo.
 - [ ] `4.3` Transactional Outbox + `LISTEN/NOTIFY` + `FOR UPDATE SKIP LOCKED` ([[Realtime_Sync]]) + SQL-вітрини (`v_shift_payroll_summary`, `v_antifraud_alerts`, `v_material_balance`).
-- [ ] `4.4` **Інтеграція та синхронізація з периферією (Bluetooth / USB):** Bluetooth QR/штрих-код сканери (HID / Web Bluetooth / SPP) та Bluetooth термопринтери етикеток (ZPL / ESC-POS / TSPL) для миттєвого друку QR-бейджів працівників і наклейок на палети.
+- [x] `4.4` **Базова синхронізація з TSPL-принтерами (Bluetooth Classic RFCOMM / BLE / Serial COM):** `BluetoothTsplPrinterService` (`/api/printers/tspl/*`, перевірено на фізичному принтері), Web Bluetooth BLE, Web Serial COM, `.tspl` / `@media print` ([[QR_Badges_and_TSPL_Printing]]). Залишається: `ESC/POS` / `ZPL` та розширена інтеграція Bluetooth-сканерів.
 
 ### Фаза 5 — `KpiSystem.Analytics` та «Симулятор шахраїв»
 - [ ] `5.1` Погодинні слоти (`hour_slot`) + детектор аномалій (батчинг у кінці зміни, сплески браку, ліміт дрібних задач).
@@ -58,4 +58,5 @@ updated: 2026-12-22
 - [[Antifraud_Controls]]
 - [[KPI_Decomposition_and_Formulas]]
 - [[Identification_and_Pallets]]
+- [[QR_Badges_and_TSPL_Printing]]
 - [[Realtime_Sync]]

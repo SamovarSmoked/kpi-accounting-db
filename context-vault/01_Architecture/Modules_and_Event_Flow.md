@@ -16,12 +16,13 @@ updated: 2026-12-22
 5. `5_api/` — ASP.NET Core REST API + SignalR ([[Realtime_Sync]]).
 
 ## Поточна реалізація в коді (.NET 10, `KpiSystem.slnx`)
-- `src/KpiSystem.Domain/` — `Models.cs`, `KpiCalculator.cs`, `EarnedHoursCalculator.cs` (`KpiMultiplierPolicy`, `ShiftRatioTimeBoxPolicy`, `FixedMinutesTimeBoxPolicy`).
+- `src/KpiSystem.Domain/` — `Models.cs`, `KpiCalculator.cs`, `EarnedHoursCalculator.cs` (`KpiMultiplierPolicy`, `ShiftRatioTimeBoxPolicy`, `FixedMinutesTimeBoxPolicy`), `WorkerQrTokenGenerator.cs`.
 - `src/KpiSystem.Ingestion/` — `PaceLimiter.cs` (`SlidingWindowPaceLimiter`), `ScanIngestionService.cs`.
 - `src/KpiSystem.Storage/` — `ShiftBoardCache.cs`, `PostgresKpiRepository.cs`, `KpiEngineService.cs`.
-- `src/KpiSystem.Api/` — `Program.cs` (Minimal API: `/api/board`, `/api/payroll/shift`, `/api/auxiliary/*`, `/api/scans`), `KpiBoardHub.cs` (SignalR: `ScanRecorded`, `AuxiliaryUpdated`, `ShiftSwitched`), `Contracts.cs`, `ShiftCacheWarmUpHostedService.cs` (заплановано SPA `src/kpi-web/`).
+- `src/KpiSystem.Api/` — `Program.cs` (Minimal API: `/api/board`, `/api/payroll/shift`, `/api/auxiliary/*`, `/api/scans`, `/api/employees/resolve`, `/api/employees/{id}/regenerate-qr`, `/api/printers/tspl/*`), `BluetoothTsplPrinterService.cs` (Windows Bluetooth RFCOMM `TSPL2`), `KpiBoardHub.cs` (SignalR: `ScanRecorded`, `AuxiliaryUpdated`, `ShiftSwitched`), `Contracts.cs`, `ShiftCacheWarmUpHostedService.cs`, SPA fallback на `wwwroot/index.html`.
+- `src/kpi-web/` — React + TypeScript + Vite + Tailwind CSS SPA (`WorkerTerminalView` з режимом «2 піки», `ShopBoardView`, `SupervisorCabinetView` з QR-генератором і синхронізацією TSPL/Bluetooth).
 - `src/KpiSystem.Cli/` — `Program.cs`: живий CLI поверх БД (`add-worker`, `add-op`, `scan`, `board`, `shift-next`, `sales_ledger`, зміна прайсу; залишаємо як діагностичний інструмент).
-- `tests/KpiSystem.UnitTests/` — 19/19 unit-тестів на `dev` (23/23 на гілках порівняння `dev-kpi-aux-ratio` та `dev-kpi-aux-fixed-60m`).
+- `tests/KpiSystem.UnitTests/` — unit-тести на `EarnedHoursCalculator`, `PaceLimiter`, `WorkerQrTokenGenerator`, `BluetoothMacParser` (`31` тест + тести парсера MAC).
 - `tests/KpiSystem.IntegrationTests/` — 13 інтеграційних тестів на `Testcontainers.PostgreSql` (`PostgresKpiIntegrationTests`, `ApiIntegrationTests`, `FactoryFloorSimulatorTests`, `Phase1KpiIntegrationTests`).
 
 ## Потік однієї події (QR-скан палети)
@@ -38,5 +39,6 @@ updated: 2026-12-22
 - [[Shift_Board_Cache]]
 - [[Postgres_Schema]]
 - [[Antifraud_Controls]]
+- [[QR_Badges_and_TSPL_Printing]]
 - [[Realtime_Sync]]
 - [[Current_Status_and_Roadmap]]
