@@ -24,9 +24,12 @@ var shiftRatio = timeBoxSection.GetValue("ShiftRatio", 0.15m);
 var fixedMinutes = timeBoxSection.GetValue("FixedMinutes", 60m);
 var standardShiftHours = timeBoxSection.GetValue("StandardShiftHours", 8m);
 
+var defaultPrinterMac = builder.Configuration["TsplPrinter:DefaultBluetoothMac"] ?? string.Empty;
+
 builder.Services.AddSingleton<IKpiRepository>(_ => new PostgresKpiRepository(connectionString));
 builder.Services.AddSingleton<IShiftBoardCache>(_ => new ShiftBoardCache());
 builder.Services.AddSingleton<KpiEngineService>();
+builder.Services.AddSingleton<BluetoothTsplPrinterService>();
 builder.Services.AddSingleton<IPaceLimiter>(_ => new SlidingWindowPaceLimiter(new PaceLimiterOptions(
     TimeSpan.FromSeconds(minIntervalSeconds),
     maxScansPerWindow,
@@ -566,6 +569,43 @@ app.MapGet("/api/sales/summary", async (
     IKpiRepository repository,
     CancellationToken cancellationToken) =>
     Results.Ok(await repository.GetSalesSummaryAsync(shiftId, cancellationToken)));
+
+app.MapGet("/api/printers/tspl/status", (BluetoothTsplPrinterService printerService) =>
+    Results.Ok(new TsplPrinterStatusResponse(printerService.IsSupported, defaultPrinterMac)));
+
+app.MapPost("/api/printers/tspl/print", async (
+    PrintTsplRequest request,
+    BluetoothTsplPrinterService printerService,
+    CancellationToken cancellationToken) =>
+{
+    var targetMac = string.IsNullOrWhiteSpace(request.BluetoothMac)
+        ? defaultPrinterMac
+        : request.BluetoothMac;
+
+    if (!BluetoothMacParser.TryParse(targetMac, out var parsedMac))
+    {
+        return Results.BadRequest(new { error = "Вкажіть коректну MAC-адресу Bluetooth-принтера." });
+    }
+
+    if (string.IsNullOrWhiteSpace(request.TsplContent))
+    {
+        return Results.BadRequest(new { error = "TsplContent є обов'язковим." });
+    }
+
+    var result = await printerService.PrintAsync(targetMac, request.TsplContent, cancellationToken);
+    if (!result.Success)
+    {
+        return Results.Json(
+            new { error = result.ErrorMessage ?? "Помилка друку TSPL." },
+            statusCode: StatusCodes.Status502BadGateway);
+    }
+
+    return Results.Ok(new
+    {
+        bytesSent = result.BytesSent,
+        bluetoothMac = BluetoothMacParser.FormatNormalized(parsedMac)
+    });
+});
 
 app.MapFallbackToFile("index.html");
 

@@ -94,6 +94,21 @@ export function SupervisorCabinetView({
 
   const [labelSize, setLabelSize] = useState<LabelSizePreset>("58x40");
   const [autoPrintOnCreate, setAutoPrintOnCreate] = useState(true);
+  const [serverRfcommSupported, setServerRfcommSupported] = useState(false);
+  const [serverBtEnabled, setServerBtEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("kpi.serverBtEnabled") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [serverBtMac, setServerBtMac] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem("kpi.serverBtMac") ?? "";
+    } catch {
+      return "";
+    }
+  });
   const [printerState, setPrinterState] = useState<{
     transport: PrinterTransport;
     deviceName: string | null;
@@ -139,6 +154,46 @@ export function SupervisorCabinetView({
   useEffect(() => {
     void loadPayroll();
   }, [loadPayroll, refreshKey]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadPrinterStatus = async () => {
+      try {
+        const status = await kpiApi.getTsplPrinterStatus();
+        if (cancelled) {
+          return;
+        }
+        setServerRfcommSupported(status.serverRfcommSupported);
+        if (status.defaultBluetoothMac) {
+          setServerBtMac((current) => current || status.defaultBluetoothMac);
+        }
+      } catch {
+        if (!cancelled) {
+          setServerRfcommSupported(false);
+        }
+      }
+    };
+    void loadPrinterStatus();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("kpi.serverBtEnabled", String(serverBtEnabled));
+    } catch {
+      return;
+    }
+  }, [serverBtEnabled]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("kpi.serverBtMac", serverBtMac);
+    } catch {
+      return;
+    }
+  }, [serverBtMac]);
 
   const pendingLogs = useMemo(
     () => auxiliaryLogs.filter((log) => log.status === "pending_approval"),
@@ -239,6 +294,62 @@ export function SupervisorCabinetView({
     }
   };
 
+  const sendViaServerBluetooth = async (tsplContent: string) => {
+    const mac = serverBtMac.trim();
+    if (!serverBtEnabled) {
+      setActionMessage({
+        tone: "err",
+        text: "Увімкніть перемикач «Серверний BT (RFCOMM)»."
+      });
+      return;
+    }
+    if (!mac) {
+      setActionMessage({
+        tone: "err",
+        text: "Вкажіть MAC-адресу Bluetooth-принтера."
+      });
+      return;
+    }
+
+    setIsBusy(true);
+    try {
+      const result = await kpiApi.printTsplViaServer(mac, tsplContent);
+      setActionMessage({
+        tone: "ok",
+        text: `Надруковано через серверний BT (${result.bluetoothMac}): ${result.bytesSent} байт.`
+      });
+    } catch (error) {
+      setActionMessage({
+        tone: "err",
+        text: error instanceof ApiRequestError
+          ? error.message
+          : "Не вдалося виконати друк через серверний BT."
+      });
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handlePrintTargetServerBt = async (target: QrLabelTarget) => {
+    const tspl = buildTsplLabel({
+      title: target.title,
+      subtitle: target.subtitle,
+      qrPayload: target.qrPayload,
+      size: labelSize
+    });
+    await sendViaServerBluetooth(tspl);
+  };
+
+  const handleTestServerBt = async () => {
+    const testTspl = buildTsplLabel({
+      title: "KPI SYSTEM",
+      subtitle: "BT RFCOMM TEST",
+      qrPayload: "KPIW:TEST:000000000001",
+      size: labelSize
+    });
+    await sendViaServerBluetooth(testTspl);
+  };
+
   const handlePrintTarget = async (target: QrLabelTarget) => {
     const tspl = buildTsplLabel({
       title: target.title,
@@ -311,8 +422,12 @@ export function SupervisorCabinetView({
         tone: "ok",
         text: `Додано працівника ${created.badgeCode} — ${created.fullName}. QR-токен згенеровано.`
       });
-      if (autoPrintOnCreate && tsplPrinterClient.getStatus().connected) {
-        await handlePrintTarget(target);
+      if (autoPrintOnCreate) {
+        if (serverBtEnabled && serverBtMac.trim().length >= 12) {
+          await handlePrintTargetServerBt(target);
+        } else if (tsplPrinterClient.getStatus().connected) {
+          await handlePrintTarget(target);
+        }
       }
       await onRefresh();
     } catch (error) {
@@ -364,8 +479,12 @@ export function SupervisorCabinetView({
       const target = buildPalletQrTarget(created, products);
       setQrTarget(target);
       setActionMessage({ tone: "ok", text: `Додано палету ${created.qrCode}.` });
-      if (autoPrintOnCreate && tsplPrinterClient.getStatus().connected) {
-        await handlePrintTarget(target);
+      if (autoPrintOnCreate) {
+        if (serverBtEnabled && serverBtMac.trim().length >= 12) {
+          await handlePrintTargetServerBt(target);
+        } else if (tsplPrinterClient.getStatus().connected) {
+          await handlePrintTarget(target);
+        }
       }
       await onRefresh();
     } catch (error) {
@@ -473,6 +592,55 @@ export function SupervisorCabinetView({
             </div>
           </div>
 
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/80 px-4 py-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={serverBtEnabled}
+                onClick={() => setServerBtEnabled((previous) => !previous)}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition ${
+                  serverBtEnabled ? "bg-emerald-500" : "bg-slate-700"
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white transition ${
+                    serverBtEnabled ? "translate-x-6" : "translate-x-1"
+                  }`}
+                />
+              </button>
+              <div>
+                <div className="text-xs font-semibold text-white">
+                  Серверний BT (RFCOMM)
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  {serverRfcommSupported
+                    ? "Хост Windows підтримує прямий друк TSPL"
+                    : "Увімкніть на Windows-сервері або перевірте статус API"}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={serverBtMac}
+                onChange={(event) => setServerBtMac(event.target.value)}
+                placeholder="AA:BB:CC:DD:EE:FF"
+                className="w-44 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={isBusy || !serverBtEnabled || serverBtMac.trim().length < 12}
+                onClick={() => void handleTestServerBt()}
+                className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Bluetooth className="h-3.5 w-3.5" />
+                Тест BT (Сервер)
+              </button>
+            </div>
+          </div>
+
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <button
@@ -543,7 +711,18 @@ export function SupervisorCabinetView({
                       <div className="truncate font-mono text-[10px] text-slate-500">
                         {target.qrPayload}
                       </div>
-                      <div className="mt-2 flex items-center gap-1.5">
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        {serverBtEnabled && (
+                          <button
+                            type="button"
+                            disabled={isBusy || serverBtMac.trim().length < 12}
+                            onClick={() => void handlePrintTargetServerBt(target)}
+                            className="flex items-center gap-1 rounded-md bg-emerald-500/20 px-2 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-45"
+                          >
+                            <Bluetooth className="h-3 w-3" />
+                            BT
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => void handlePrintTarget(target)}
@@ -597,7 +776,18 @@ export function SupervisorCabinetView({
                       <div className="text-xs text-slate-400">
                         {pallet.plannedQty} шт. · {pallet.status}
                       </div>
-                      <div className="mt-2 flex items-center gap-1.5">
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        {serverBtEnabled && (
+                          <button
+                            type="button"
+                            disabled={isBusy || serverBtMac.trim().length < 12}
+                            onClick={() => void handlePrintTargetServerBt(target)}
+                            className="flex items-center gap-1 rounded-md bg-emerald-500/20 px-2 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-45"
+                          >
+                            <Bluetooth className="h-3 w-3" />
+                            BT
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => void handlePrintTarget(target)}
@@ -998,9 +1188,12 @@ export function SupervisorCabinetView({
           target={qrTarget}
           labelSize={labelSize}
           printerConnected={printerState.connected}
+          serverBtEnabled={serverBtEnabled}
+          serverBtMac={serverBtMac}
           isBusy={isBusy}
           onClose={() => setQrTarget(null)}
           onPrintTspl={(tsplContent) => sendOrDownloadTspl(tsplContent, qrTarget.filename)}
+          onPrintServerBt={(tsplContent) => sendViaServerBluetooth(tsplContent)}
           onRegenerate={
             qrTarget.kind === "employee"
               ? () => handleRegenerateQr(qrTarget.id)

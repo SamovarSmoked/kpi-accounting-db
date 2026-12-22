@@ -1,4 +1,4 @@
-import { Download, Printer, RefreshCw, X } from "lucide-react";
+import { Bluetooth, Download, Printer, RefreshCw, X } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import {
   buildTsplLabel,
@@ -20,9 +20,12 @@ interface QrLabelModalProps {
   target: QrLabelTarget;
   labelSize: LabelSizePreset;
   printerConnected: boolean;
+  serverBtEnabled?: boolean;
+  serverBtMac?: string;
   isBusy: boolean;
   onClose: () => void;
   onPrintTspl: (tsplContent: string) => Promise<void>;
+  onPrintServerBt?: (tsplContent: string) => Promise<void>;
   onRegenerate?: () => Promise<void>;
 }
 
@@ -30,9 +33,12 @@ export function QrLabelModal({
   target,
   labelSize,
   printerConnected,
+  serverBtEnabled = false,
+  serverBtMac = "",
   isBusy,
   onClose,
   onPrintTspl,
+  onPrintServerBt,
   onRegenerate
 }: QrLabelModalProps) {
   const buildCurrentTspl = () =>
@@ -83,11 +89,22 @@ export function QrLabelModal({
         </div>
 
         <div className="no-print mt-5 grid gap-2 sm:grid-cols-2">
+          {onPrintServerBt && (
+            <button
+              type="button"
+              disabled={isBusy || !serverBtEnabled || serverBtMac.trim().length < 12}
+              onClick={() => void onPrintServerBt(buildCurrentTspl())}
+              className="flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-3 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-45 sm:col-span-2"
+            >
+              <Bluetooth className="h-4 w-4" />
+              Друк BT (Сервер)
+            </button>
+          )}
           <button
             type="button"
             disabled={isBusy}
             onClick={() => void onPrintTspl(buildCurrentTspl())}
-            className="flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-3 py-2.5 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+            className="flex items-center justify-center gap-2 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 py-2.5 text-sm font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
           >
             <Printer className="h-4 w-4" />
             {printerConnected ? "Друк TSPL" : "Завантажити TSPL"}

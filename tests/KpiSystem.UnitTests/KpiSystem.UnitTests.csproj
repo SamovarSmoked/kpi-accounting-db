@@ -19,6 +19,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\KpiSystem.Api\KpiSystem.Api.csproj" />
     <ProjectReference Include="..\..\src\KpiSystem.Domain\KpiSystem.Domain.csproj" />
     <ProjectReference Include="..\..\src\KpiSystem.Ingestion\KpiSystem.Ingestion.csproj" />
     <ProjectReference Include="..\..\src\KpiSystem.Storage\KpiSystem.Storage.csproj" />

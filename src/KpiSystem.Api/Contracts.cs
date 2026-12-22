@@ -84,3 +84,11 @@ public sealed record BoardUpdateNotification(
     string OperationCode,
     string PalletQrCode,
     ScanOutcome Outcome);
+
+public sealed record PrintTsplRequest(
+    string BluetoothMac,
+    string TsplContent);
+
+public sealed record TsplPrinterStatusResponse(
+    bool ServerRfcommSupported,
+    string DefaultBluetoothMac);

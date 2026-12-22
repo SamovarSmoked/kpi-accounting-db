@@ -13,7 +13,9 @@ import type {
   ScanOutcome,
   Shift,
   ShiftBoardResponse,
-  ShiftPayrollResponse
+  ShiftPayrollResponse,
+  TsplPrinterStatusResponse,
+  TsplPrintResponse
 } from "../types/kpi";
 
 export class ApiRequestError extends Error {
@@ -192,6 +194,17 @@ export const kpiApi = {
   switchToNextShift(): Promise<Shift> {
     return requestJson<Shift>("/api/shifts/next", {
       method: "POST"
+    });
+  },
+
+  getTsplPrinterStatus(): Promise<TsplPrinterStatusResponse> {
+    return requestJson<TsplPrinterStatusResponse>("/api/printers/tspl/status");
+  },
+
+  printTsplViaServer(bluetoothMac: string, tsplContent: string): Promise<TsplPrintResponse> {
+    return requestJson<TsplPrintResponse>("/api/printers/tspl/print", {
+      method: "POST",
+      body: JSON.stringify({ bluetoothMac, tsplContent })
     });
   }
 };

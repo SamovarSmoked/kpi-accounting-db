@@ -202,3 +202,13 @@ export interface CreatePalletPayload {
   productId: number;
   plannedQty: number;
 }
+
+export interface TsplPrinterStatusResponse {
+  serverRfcommSupported: boolean;
+  defaultBluetoothMac: string;
+}
+
+export interface TsplPrintResponse {
+  bytesSent: number;
+  bluetoothMac: string;
+}
