@@ -21,6 +21,7 @@ export interface Employee {
   id: number;
   fullName: string;
   badgeCode: string;
+  qrToken: string;
   defaultShiftId: number | null;
   roleTitle: string;
   isActive: boolean;

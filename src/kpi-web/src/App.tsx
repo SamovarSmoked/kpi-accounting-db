@@ -138,6 +138,7 @@ export function App() {
         ) : (
           <SupervisorCabinetView
             employees={employees}
+            pallets={pallets}
             products={products}
             auxiliaryTasks={auxiliaryTasks}
             auxiliaryLogs={auxiliaryLogs}

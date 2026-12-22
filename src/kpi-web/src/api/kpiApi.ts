@@ -88,6 +88,16 @@ export const kpiApi = {
     });
   },
 
+  regenerateEmployeeQr(employeeId: number): Promise<Employee> {
+    return requestJson<Employee>(`/api/employees/${employeeId}/regenerate-qr`, {
+      method: "POST"
+    });
+  },
+
+  resolveEmployee(code: string): Promise<Employee> {
+    return requestJson<Employee>(`/api/employees/resolve?code=${encodeURIComponent(code)}`);
+  },
+
   getOperations(): Promise<Operation[]> {
     return requestJson<Operation[]>("/api/operations");
   },

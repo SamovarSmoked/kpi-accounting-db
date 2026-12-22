@@ -85,6 +85,8 @@ export function WorkerTerminalView({
   const [selectedOperationCode, setSelectedOperationCode] = useState("");
   const [palletQrCode, setPalletQrCode] = useState("");
   const [defectQty, setDefectQty] = useState("0");
+  const [twoBeepMode, setTwoBeepMode] = useState(true);
+  const [resetAfterScan, setResetAfterScan] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -103,10 +105,10 @@ export function WorkerTerminalView({
   }, [activeEmployees, badgeFilter]);
 
   useEffect(() => {
-    if (!selectedBadge && activeEmployees.length > 0) {
+    if (!resetAfterScan && !selectedBadge && activeEmployees.length > 0) {
       setSelectedBadge(activeEmployees[0].badgeCode);
     }
-  }, [activeEmployees, selectedBadge]);
+  }, [activeEmployees, selectedBadge, resetAfterScan]);
 
   useEffect(() => {
     if (!selectedOperationCode && activeOperations.length > 0) {
@@ -166,12 +168,57 @@ export function WorkerTerminalView({
 
   const handleScanSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!selectedBadge || !selectedOperationCode || !palletQrCode.trim()) {
+    const rawCode = palletQrCode.trim();
+    if (!rawCode) {
       setFeedback({
         tone: "warning",
-        title: "Заповніть обов'язкові поля",
-        detail: "Оберіть робітника, операцію та відскануйте QR палети."
+        title: "Поле QR порожнє",
+        detail: "Відскануйте персональний бейдж або QR палети."
       });
+      focusPalletInput();
+      return;
+    }
+
+    if (twoBeepMode) {
+      const normalized = rawCode.toUpperCase();
+      const matchedEmployee = activeEmployees.find(
+        (employee) =>
+          (employee.qrToken && employee.qrToken.toUpperCase() === normalized) ||
+          employee.badgeCode.toUpperCase() === normalized
+      );
+
+      if (matchedEmployee) {
+        setSelectedBadge(matchedEmployee.badgeCode);
+        setPalletQrCode("");
+        setFeedback({
+          tone: "success",
+          title: `Пік 1 — Авторизовано: ${matchedEmployee.fullName} (${matchedEmployee.badgeCode})`,
+          detail: "Тепер скануйте QR палети для миттєвого зарахування."
+        });
+        focusPalletInput();
+        return;
+      }
+
+      if (normalized.startsWith("KPIW:")) {
+        setPalletQrCode("");
+        setFeedback({
+          tone: "error",
+          title: "Бейдж недійсний або перевипущений",
+          detail: "Зверніться до майстра зміни, щоб отримати актуальний QR-бейдж."
+        });
+        focusPalletInput();
+        return;
+      }
+    }
+
+    if (!selectedEmployee || !selectedOperationCode) {
+      setFeedback({
+        tone: "warning",
+        title: "Спочатку авторизуйтесь",
+        detail: "Відскануйте свій персональний QR-бейдж або оберіть робітника зі списку."
+      });
+      setPalletQrCode("");
+      focusPalletInput();
       return;
     }
 
@@ -188,27 +235,31 @@ export function WorkerTerminalView({
     setIsSubmitting(true);
     try {
       const outcome = await kpiApi.submitScan({
-        badgeCode: selectedBadge,
+        badgeCode: selectedEmployee.qrToken || selectedEmployee.badgeCode,
         operationCode: selectedOperationCode,
-        palletQrCode: palletQrCode.trim(),
+        palletQrCode: rawCode,
         defectQty: parsedDefect
       });
       const goodQty = outcome.updatedStats?.goodQty ?? 0;
       const score = outcome.kpi?.score ?? 0;
       setFeedback({
         tone: "success",
-        title: `Скан записано: ${palletQrCode.trim()}`,
+        title: `Зараховано ${selectedEmployee.fullName}: ${rawCode}`,
         detail: `Придатні: ${goodQty.toFixed(2)} шт. | KPI операції: ${score.toFixed(2)}`
       });
       setPalletQrCode("");
       setDefectQty("0");
+      if (resetAfterScan) {
+        setSelectedBadge("");
+      }
       await onRefresh();
     } catch (error) {
       if (error instanceof ApiRequestError) {
         setFeedback({
-          tone: error.errorCode === "PACE_TOO_FAST" || error.errorCode === "PACE_WINDOW_EXCEEDED"
-            ? "warning"
-            : "error",
+          tone:
+            error.errorCode === "PACE_TOO_FAST" || error.errorCode === "PACE_WINDOW_EXCEEDED"
+              ? "warning"
+              : "error",
           title: error.errorCode ? `Відхилено (${error.errorCode})` : "Помилка сканування",
           detail: error.message
         });
@@ -302,12 +353,31 @@ export function WorkerTerminalView({
     <div className="grid gap-6 lg:grid-cols-12">
       <div className="space-y-6 lg:col-span-7">
         <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 shadow-lg">
-          <div className="mb-4 flex items-center justify-between gap-3">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <QrCode className="h-5 w-5 text-emerald-400" />
-              <h2 className="text-lg font-semibold text-white">Сканування палети</h2>
+              <h2 className="text-lg font-semibold text-white">Сканування бейджа та палети</h2>
             </div>
-            <span className="text-xs text-slate-400">Автофокус для HID-сканера</span>
+            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={twoBeepMode}
+                  onChange={(event) => setTwoBeepMode(event.target.checked)}
+                  className="rounded border-slate-600 bg-slate-950 text-emerald-500"
+                />
+                Режим «2 піки»
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={resetAfterScan}
+                  onChange={(event) => setResetAfterScan(event.target.checked)}
+                  className="rounded border-slate-600 bg-slate-950 text-amber-500"
+                />
+                Скидати після скану
+              </label>
+            </div>
           </div>
 
           {feedback && (
@@ -355,6 +425,7 @@ export function WorkerTerminalView({
                   onChange={(event) => setSelectedBadge(event.target.value)}
                   className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-emerald-500 focus:outline-none"
                 >
+                  <option value="">— Відскануйте бейдж —</option>
                   {filteredEmployees.map((employee) => (
                     <option key={employee.id} value={employee.badgeCode}>
                       {employee.badgeCode} — {employee.fullName}
@@ -384,7 +455,9 @@ export function WorkerTerminalView({
             <div className="grid gap-4 sm:grid-cols-3">
               <div className="sm:col-span-2">
                 <label className="mb-1.5 block text-xs font-medium text-slate-400">
-                  QR-код палети
+                  {twoBeepMode
+                    ? "Універсальне поле сканера (Бейдж KPIW:... або QR палети)"
+                    : "QR-код палети"}
                 </label>
                 <input
                   ref={palletInputRef}
@@ -393,7 +466,7 @@ export function WorkerTerminalView({
                   list="pallet-qr-options"
                   value={palletQrCode}
                   onChange={(event) => setPalletQrCode(event.target.value)}
-                  placeholder="Напр. PLT-RTX4070-001"
+                  placeholder={twoBeepMode ? "Пік 1: бейдж → Пік 2: палета" : "Напр. PLT-RTX4070-001"}
                   className="w-full rounded-xl border border-emerald-500/40 bg-slate-950 px-4 py-3 text-base font-mono text-white placeholder-slate-500 focus:border-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
                 />
                 <datalist id="pallet-qr-options">
@@ -419,11 +492,11 @@ export function WorkerTerminalView({
 
             <button
               type="submit"
-              disabled={isSubmitting || !selectedBadge || !selectedOperationCode}
+              disabled={isSubmitting}
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <QrCode className="h-4 w-4" />
-              {isSubmitting ? "Збереження..." : "Записати скан (Enter)"}
+              {isSubmitting ? "Збереження..." : "Обробити QR (Enter)"}
             </button>
           </form>
         </section>

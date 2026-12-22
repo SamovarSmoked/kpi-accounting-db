@@ -16,3 +16,4 @@ context-vault/.obsidian/workspace-mobile.json
 src/kpi-web/node_modules/
 src/kpi-web/dist/
 src/KpiSystem.Api/wwwroot/
+*.tsbuildinfo
