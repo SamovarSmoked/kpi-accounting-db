@@ -3,7 +3,7 @@ id: modules-and-event-flow
 type: architecture
 tags: [architecture, modules, kpi-system]
 summary: "Цільова 5-модульна архітектура, поточна структура .NET 10 рішення та 6-кроковий потік QR-скану"
-updated: 2026-12-17
+updated: 2026-12-22
 ---
 
 # Модулі та потік події
@@ -19,7 +19,7 @@ updated: 2026-12-17
 - `src/KpiSystem.Domain/` — `Models.cs`, `KpiCalculator.cs`.
 - `src/KpiSystem.Ingestion/` — `PaceLimiter.cs` (`SlidingWindowPaceLimiter`), `ScanIngestionService.cs`.
 - `src/KpiSystem.Storage/` — `ShiftBoardCache.cs`, `PostgresKpiRepository.cs`, `KpiEngineService.cs`.
-- `src/KpiSystem.Api/` — `Program.cs` (Minimal API), `KpiBoardHub.cs` (SignalR), `Contracts.cs`, `ShiftCacheWarmUpHostedService.cs`, `wwwroot/index.html` (тестовий QR-сканер + Live табло).
+- `src/KpiSystem.Api/` — `Program.cs` (Minimal API), `KpiBoardHub.cs` (SignalR), `Contracts.cs`, `ShiftCacheWarmUpHostedService.cs` (тимчасову HTML-заглушку видалено; заплановано SPA `src/kpi-web/`).
 - `src/KpiSystem.Cli/` — `Program.cs`: живий CLI поверх БД (`add-worker`, `add-op`, `scan`, `board`, `shift-next`, `sales_ledger`, зміна прайсу).
 - `tests/KpiSystem.UnitTests/` — 16/16 unit-тестів (`KpiCalculatorTests`, `ShiftBoardCacheTests`, `PaceLimiterTests`).
 - `tests/KpiSystem.IntegrationTests/` — 11/11 тестів на `Testcontainers.PostgreSql` (`PostgresKpiIntegrationTests`, `ApiIntegrationTests`, `FactoryFloorSimulatorTests`).
