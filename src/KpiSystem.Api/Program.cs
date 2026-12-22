@@ -532,6 +532,8 @@ app.MapGet("/api/sales/summary", async (
     CancellationToken cancellationToken) =>
     Results.Ok(await repository.GetSalesSummaryAsync(shiftId, cancellationToken)));
 
+app.MapFallbackToFile("index.html");
+
 app.Run();
 
 static IReadOnlyList<EmployeePayrollRowDto> BuildEmployeePayrollRows(

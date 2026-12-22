@@ -1,3 +1,12 @@
+FROM node:22-alpine AS web-build
+WORKDIR /src/kpi-web
+
+COPY src/kpi-web/package.json src/kpi-web/package-lock.json ./
+RUN npm ci
+
+COPY src/kpi-web/ ./
+RUN npm run build
+
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
@@ -19,6 +28,7 @@ ENV ASPNETCORE_URLS=http://+:8080
 EXPOSE 8080
 
 COPY --from=build /app/publish ./
+COPY --from=web-build /src/KpiSystem.Api/wwwroot ./wwwroot
 COPY db/ ./db/
 
 ENTRYPOINT ["dotnet", "KpiSystem.Api.dll"]

@@ -17,6 +17,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: src/kpi-web/package-lock.json
+
+      - name: Install web UI dependencies
+        working-directory: src/kpi-web
+        run: npm ci
+
+      - name: Build web UI
+        working-directory: src/kpi-web
+        run: npm run build
+
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
         with:

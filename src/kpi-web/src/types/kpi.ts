@@ -1,0 +1,203 @@
+export type ActiveView = "worker" | "board" | "supervisor";
+
+export type HubConnectionState = "connected" | "reconnecting" | "disconnected";
+
+export interface HealthResponse {
+  status: string;
+  activeShiftId: number;
+  timeBoxPolicy: string;
+}
+
+export interface Shift {
+  id: number;
+  shiftOrder: number;
+  name: string;
+  startedAt: string;
+  endedAt: string | null;
+  isActive: boolean;
+}
+
+export interface Employee {
+  id: number;
+  fullName: string;
+  badgeCode: string;
+  defaultShiftId: number | null;
+  roleTitle: string;
+  isActive: boolean;
+}
+
+export interface Operation {
+  id: number;
+  code: string;
+  name: string;
+  sequenceOrder: number;
+  normPerHour: number;
+  kpiWeight: number;
+  isPacking: boolean;
+  isFinalSale: boolean;
+  version: number;
+  isActive: boolean;
+}
+
+export interface Product {
+  id: number;
+  sku: string;
+  name: string;
+  unitCost: number;
+  salePrice: number;
+}
+
+export interface Pallet {
+  id: number;
+  qrCode: string;
+  productId: number;
+  plannedQty: number;
+  status: string;
+}
+
+export interface OperationStats {
+  goodQty: number;
+  defectQty: number;
+  palletsCount: number;
+  lastScanAt: string;
+}
+
+export interface KpiResult {
+  executionRate: number;
+  qualityFactor: number;
+  score: number;
+}
+
+export interface SaleEntry {
+  id: number;
+  scanEventId: number;
+  palletId: number;
+  productId: number;
+  shiftId: number;
+  soldQty: number;
+  unitCost: number;
+  unitPrice: number;
+  revenue: number;
+  profit: number;
+  soldAt: string;
+}
+
+export interface SalesSummary {
+  soldPallets: number;
+  totalUnitsSold: number;
+  totalRevenue: number;
+  totalProfit: number;
+}
+
+export interface ScanOutcome {
+  success: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  updatedStats: OperationStats | null;
+  kpi: KpiResult | null;
+  sale: SaleEntry | null;
+}
+
+export interface AuxiliaryTask {
+  id: number;
+  code: string;
+  name: string;
+  isMicroTask: boolean;
+  fixedMinutes: number;
+  requiresApproval: boolean;
+  isActive: boolean;
+}
+
+export interface AuxiliaryWorkLog {
+  id: number;
+  shiftId: number;
+  employeeId: number;
+  taskId: number;
+  startedAt: string;
+  endedAt: string | null;
+  durationMinutes: number;
+  status: string;
+  approvedBy: string | null;
+}
+
+export interface ShiftKpiSummary {
+  employeeId: number;
+  shiftHours: number;
+  productionHours: number;
+  approvedAuxiliaryHours: number;
+  pendingAuxiliaryHours: number;
+  earnedHours: number;
+  weightedEarnedHours: number;
+  totalGoodQty: number;
+  totalDefectQty: number;
+  qualityFactor: number;
+  shiftEfficiency: number;
+  kpiMultiplier: number;
+}
+
+export interface BoardRowDto {
+  employeeId: number;
+  badgeCode: string;
+  employeeName: string;
+  operationId: number;
+  operationCode: string;
+  operationName: string;
+  goodQty: number;
+  defectQty: number;
+  palletsCount: number;
+  kpiScore: number;
+  executionRate: number;
+  qualityFactor: number;
+  lastScanAt: string;
+}
+
+export interface EmployeePayrollRowDto {
+  employeeId: number;
+  badgeCode: string;
+  employeeName: string;
+  summary: ShiftKpiSummary;
+  estimatedPay: number | null;
+}
+
+export interface ShiftBoardResponse {
+  activeShift: Shift;
+  rows: BoardRowDto[];
+  salesSummary: SalesSummary;
+  employeeSummaries: EmployeePayrollRowDto[] | null;
+}
+
+export interface ShiftPayrollResponse {
+  activeShift: Shift;
+  timeBoxPolicy: string;
+  allowedAutoAuxiliaryMinutes: number;
+  employees: EmployeePayrollRowDto[];
+}
+
+export interface CreateScanPayload {
+  badgeCode: string;
+  operationCode: string;
+  palletQrCode: string;
+  defectQty: number;
+}
+
+export interface CreateEmployeePayload {
+  badgeCode: string;
+  fullName: string;
+  defaultShiftId: number | null;
+  roleTitle: string;
+}
+
+export interface CreateOperationPayload {
+  code: string;
+  name: string;
+  normPerHour: number;
+  kpiWeight: number;
+  isPacking: boolean;
+  isFinalSale: boolean;
+}
+
+export interface CreatePalletPayload {
+  qrCode: string;
+  productId: number;
+  plannedQty: number;
+}
