@@ -1,0 +1,12 @@
+{
+  "auto-backup-every-5-requests": {
+    "enabled": true,
+    "Stop": [
+      {
+        "type": "command",
+        "command": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/auto-backup.ps1",
+        "timeout": 60
+      }
+    ]
+  }
+}
