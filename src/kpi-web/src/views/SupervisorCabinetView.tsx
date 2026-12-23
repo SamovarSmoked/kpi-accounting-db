@@ -113,7 +113,7 @@ export function SupervisorCabinetView({
   const [qrSearch, setQrSearch] = useState("");
   const [qrTarget, setQrTarget] = useState<QrLabelTarget | null>(null);
 
-  const [labelSize, setLabelSize] = useState<LabelSizePreset>("58x40");
+  const [labelSize, setLabelSize] = useState<LabelSizePreset>("30x20");
   const [autoPrintOnCreate, setAutoPrintOnCreate] = useState(true);
   const [serverRfcommSupported, setServerRfcommSupported] = useState(false);
   const [serverBtEnabled, setServerBtEnabled] = useState<boolean>(() => {

@@ -1,4 +1,4 @@
-export type LabelSizePreset = "58x40" | "50x30" | "40x30";
+export type LabelSizePreset = "58x40" | "50x30" | "40x30" | "30x20";
 
 export type PrinterTransport = "none" | "ble" | "serial";
 
@@ -12,7 +12,8 @@ export interface LabelSizeConfig {
 export const LABEL_SIZE_PRESETS: Record<LabelSizePreset, LabelSizeConfig> = {
   "58x40": { label: "58×40 мм", widthMm: 58, heightMm: 40, qrCellWidth: 5 },
   "50x30": { label: "50×30 мм", widthMm: 50, heightMm: 30, qrCellWidth: 4 },
-  "40x30": { label: "40×30 мм", widthMm: 40, heightMm: 30, qrCellWidth: 4 }
+  "40x30": { label: "40×30 мм", widthMm: 40, heightMm: 30, qrCellWidth: 4 },
+  "30x20": { label: "30×20 мм", widthMm: 30, heightMm: 20, qrCellWidth: 4 }
 };
 
 export interface TsplLabelOptions {
@@ -47,6 +48,23 @@ export function buildTsplLabel(options: TsplLabelOptions): string {
   const safeTitle = transliterateForTspl(options.title).slice(0, 26);
   const safeSubtitle = transliterateForTspl(options.subtitle).slice(0, 28);
   const safePayload = transliterateForTspl(options.qrPayload);
+
+  if (preset.heightMm <= 25) {
+    const compactTitle = safeTitle.slice(0, 18);
+    const compactLines = [
+      `SIZE ${preset.widthMm} mm, ${preset.heightMm} mm`,
+      "GAP 2 mm, 0 mm",
+      "DIRECTION 1",
+      "REFERENCE 0,0",
+      "CLS",
+      `TEXT 12,6,"1",0,1,1,"${compactTitle}"`,
+      `QRCODE 12,24,M,${preset.qrCellWidth},A,0,"${safePayload}"`,
+      `TEXT 12,130,"1",0,1,1,"${safePayload.slice(0, 20)}"`,
+      "PRINT 1,1",
+      ""
+    ];
+    return compactLines.join("\r\n");
+  }
 
   const dotsWidth = preset.widthMm * 8;
   const dotsHeight = preset.heightMm * 8;
