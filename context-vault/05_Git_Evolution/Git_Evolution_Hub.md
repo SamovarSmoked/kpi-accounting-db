@@ -40,16 +40,17 @@ flowchart LR
     devDoc --> ratio
     ratio --> synced["485c348 main & dev (CI green)"]
     synced --> hardened["e41e73d..eb53759 dev-antifraud-strict-route (origin)"]
-    hardened --> routes["b9f6d61..036208c+ dev-product-routes (origin)"]
+    hardened --> routes["b9f6d61..e4210b0+ dev-product-routes (origin)"]
+    routes --> devMerged["dev (fast-forward, origin)"]
 ```
 
 ## Усі гілки проєкту
 
 | Гілка | HEAD | Стан із `origin` | Призначення |
 | :--- | :--- | :--- | :--- |
-| [[Branch_main]] | `485c348` | Синхронізована (CI green) | Головна стабільна гілка |
-| [[Branch_dev]] | `485c348` | Синхронізована (CI green) | Інтеграційна гілка розробки |
+| [[Branch_main]] | `485c348` | Синхронізована (CI green) | Головна стабільна гілка (очікує злиття з `dev`) |
+| [[Branch_dev]] | `HEAD` | Синхронізована (злита з `dev-product-routes`) | Інтеграційна гілка розробки |
 | [[Branch_dev-kpi-aux-fixed-60m]] | `671e70a` | Синхронізована (архів порівняння) | Time-Box фіксовані 60 хв |
 | [[Branch_dev-kpi-aux-ratio]] | `485c348` | Синхронізована (злита в `dev`/`main`) | Time-Box 15% + React UI + QR/TSPL |
-| [[Branch_dev-antifraud-strict-route]] | `eb53759` | Синхронізована з `origin` | Антифрод, залізний маршрут, кіоск і PIN |
-| [[Branch_dev-product-routes]] | `036208c`+ | Синхронізована з `origin` (активна) | Типи робочих місць, маршрути виробів, UI-конструктор і `30×20 мм` TSPL |
+| [[Branch_dev-antifraud-strict-route]] | `eb53759` | Синхронізована (в складі `dev`) | Антифрод, залізний маршрут, кіоск і PIN |
+| [[Branch_dev-product-routes]] | `HEAD` | Синхронізована (злита в `dev`) | Типи робочих місць, маршрути виробів, UI-конструктор, `30×20 мм` TSPL і `.agents/` |
