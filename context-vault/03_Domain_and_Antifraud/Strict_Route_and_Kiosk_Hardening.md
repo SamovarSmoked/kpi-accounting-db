@@ -50,6 +50,7 @@ updated: 2026-12-23
 - **Атомарна перевірка та тригер БД:** `RecordPalletScanAtomicAsync` і `fn_handle_pallet_stage_transition()` використовують `product_routes.step_order`, коли для виробу заданий кастомний маршрут, і жорстко відхиляють пропуск кроків чи чужі операції (`ROUTE_VIOLATION`).
 - **API:** `GET/POST /api/workstation-types`, `GET /api/products/routes`, `POST /api/products` (із маршрутом), `PUT /api/products/{id}/route` (усі зміни — лише за `X-Supervisor-Pin`).
 - **UI:** у `SupervisorCabinetView` додано вкладки **«Виріб і маршрут»** (конструктор із готових або нових кастомних операцій, `↑`/`↓`/`×`, перелік маршрутів) і **«Робочі місця»**; у `WorkerTerminalView` додано фільтр типу робочого місця (`localStorage`) з автофільтрацією операцій.
+- **Компактний друк `30×20 мм` і живий тест (`036208c`):** у `tsplPrinter.ts` додано пресет `30x20` (виставлений за замовчуванням у `SupervisorCabinetView`). Проведено живий тест із фізичним Bluetooth `TSPL2`-принтером і скануванням телефоном: підтверджено запис `OP-PCB` у PostgreSQL 16 (`PLT-GPU-0001`, `PLT-GPU-0002`), блокування дублів (`DUPLICATE_SCAN`) і заборону обходу маршруту (`ROUTE_VIOLATION`).
 
 ## Зв'язки
 - [[00_INDEX]]
