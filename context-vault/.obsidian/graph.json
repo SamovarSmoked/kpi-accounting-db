@@ -48,6 +48,27 @@
         "a": 1,
         "rgb": 10838783
       }
+    },
+    {
+      "query": "tag:#subbranch",
+      "color": {
+        "a": 1,
+        "rgb": 3851480
+      }
+    },
+    {
+      "query": "tag:#evolution-hub",
+      "color": {
+        "a": 1,
+        "rgb": 16750848
+      }
+    },
+    {
+      "query": "tag:#git-branch",
+      "color": {
+        "a": 1,
+        "rgb": 13066468
+      }
     }
   ],
   "collapse-display": false,

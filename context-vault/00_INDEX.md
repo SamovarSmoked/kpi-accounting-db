@@ -3,7 +3,7 @@ id: index
 type: moc
 tags: [moc, kpi-system]
 summary: "Головна карта контексту kpi-system — єдина точка входу для економії токенів"
-updated: 2026-12-17
+updated: 2026-12-23
 ---
 
 # `kpi-system` — Карта контексту (MOC)
@@ -33,9 +33,13 @@ Open-source система виробничого обліку та розрах
 - [[QR_Badges_and_TSPL_Printing|QR-бейджі працівників та TSPL-друк]] — коли працюєш із `qr_token`, режимом «2 піки» або Bluetooth/TSPL-принтерами.
 - [[Antifraud_Controls|Антифрод і чесний облік]] — коли реалізуєш захист від дублів, `PaceLimiter`, `append-only` чи баланс.
 - [[KPI_Decomposition_and_Formulas|Декомпозиція КПІ та формули]] — коли налаштовуєш формули КПІ, `rules_json`, нормативи чи брак.
+- [[Strict_Route_and_Kiosk_Hardening|Підгілка: жорсткий маршрут, кіоск і антифрод-гартування]] — нові рішення з гілки `dev-antifraud-strict-route` (не змінює базове бачення).
 
 ## 04. Проєкт і доставка (`04_Project_and_Delivery/`)
 - [[OpenSource_and_Principles|Open-Source та принципи]] — коли перевіряєш юридичну чистоту (без NDA) або архітектурні принципи.
 - [[Current_Status_and_Roadmap|Поточний статус і Roadmap]] — коли плануєш наступний крок (Крок 3, v0.2, v0.3+).
 - [[Technical_Nuances_and_Bugs|Технічні нюанси та баги]] — коли фіксиш баги або перевіряєш критичні інваріанти (перегони, тести).
 - [[Dev_Log|Журнал змін (Dev Log)]] — історичний лог; відкривати **лише** при запиті хронології.
+
+## 05. Окремий граф GitHub-гілок та еволюції
+Окремий ізольований граф історії гілок і еволюції проєкту зберігається у `05_Git_Evolution/Git_Evolution_Hub.md` (навмисно без wikilink, щоб у Obsidian Graph View відображався окремим графом).
