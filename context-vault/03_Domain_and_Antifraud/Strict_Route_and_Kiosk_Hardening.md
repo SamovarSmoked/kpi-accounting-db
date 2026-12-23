@@ -43,6 +43,14 @@ updated: 2026-12-23
 - У `BluetoothTsplPrinterService` додано таймаути Winsock `SO_SNDTIMEO`/`SO_RCVTIMEO` (5000 мс), ліміт TSPL `8192` символів, `shutdown` і перевірку `CancellationToken`.
 - У `App.tsx` запити розділено на довідники (`loadCatalogs`) та живі дані (`loadLiveState`) із дебаунсом 150 мс на події SignalR; у `WorkerTerminalView.tsx` виправлено сортування останніх 6 доп. задач (`right.id - left.id`).
 
+## 5. Індивідуальні техмаршрути виробів та типи робочих місць (`dev-product-routes`)
+- **Типи робочих місць (`workstation_types`):** довідник у `db/01_init.sql` (`WS-SMT`, `WS-ASM`, `WS-TEST`, `WS-PACK`, `WS-SHIP` у `db/02_seed.sql`), пов'язаний з `operations.workstation_type_id`.
+- **Індивідуальні лінійні маршрути (`product_routes`):** зв'язок `(product_id, operation_id, step_order)` з унікальністю операції й порядку в межах виробу. Якщо виріб не має власного маршруту, система автоматично використовує базовий глобальний порядок `operations` (повна зворотна сумісність).
+- **Чистий валідатор (`ProductRouteValidator`):** перевіряє відсутність дублів, `step_order > 0`, активність операцій та інваріант фінального продажу (`IsFinalSale` має бути останнім кроком після `IsPacking`).
+- **Атомарна перевірка та тригер БД:** `RecordPalletScanAtomicAsync` і `fn_handle_pallet_stage_transition()` використовують `product_routes.step_order`, коли для виробу заданий кастомний маршрут, і жорстко відхиляють пропуск кроків чи чужі операції (`ROUTE_VIOLATION`).
+- **API:** `GET/POST /api/workstation-types`, `GET /api/products/routes`, `POST /api/products` (із маршрутом), `PUT /api/products/{id}/route` (усі зміни — лише за `X-Supervisor-Pin`).
+- **UI:** у `SupervisorCabinetView` додано вкладки **«Виріб і маршрут»** (конструктор із готових або нових кастомних операцій, `↑`/`↓`/`×`, перелік маршрутів) і **«Робочі місця»**; у `WorkerTerminalView` додано фільтр типу робочого місця (`localStorage`) з автофільтрацією операцій.
+
 ## Зв'язки
 - [[00_INDEX]]
 - [[Antifraud_Controls]]
