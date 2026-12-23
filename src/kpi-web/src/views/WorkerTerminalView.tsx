@@ -18,14 +18,17 @@ import type {
   Employee,
   EmployeePayrollRowDto,
   Operation,
-  Pallet
+  Pallet,
+  WorkstationType
 } from "../types/kpi";
 
 const KIOSK_OPERATION_STORAGE_KEY = "kpi.kioskLockedOperation";
+const KIOSK_WORKSTATION_STORAGE_KEY = "kpi.kioskWorkstationTypeId";
 const INACTIVITY_TIMEOUT_MS = 30000;
 
 interface WorkerTerminalViewProps {
   operations: Operation[];
+  workstationTypes: WorkstationType[];
   pallets: Pallet[];
   auxiliaryTasks: AuxiliaryTask[];
   auxiliaryLogs: AuxiliaryWorkLog[];
@@ -74,8 +77,17 @@ function loadLockedOperationCode(): string {
   }
 }
 
+function loadWorkstationTypeId(): string {
+  try {
+    return window.localStorage.getItem(KIOSK_WORKSTATION_STORAGE_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
 export function WorkerTerminalView({
   operations,
+  workstationTypes,
   pallets,
   auxiliaryTasks,
   auxiliaryLogs,
@@ -86,6 +98,18 @@ export function WorkerTerminalView({
     () => operations.filter((operation) => operation.isActive),
     [operations]
   );
+
+  const [selectedWorkstationTypeId, setSelectedWorkstationTypeId] = useState<string>(() =>
+    loadWorkstationTypeId()
+  );
+
+  const visibleOperations = useMemo(() => {
+    if (!selectedWorkstationTypeId) {
+      return activeOperations;
+    }
+    const targetId = Number(selectedWorkstationTypeId);
+    return activeOperations.filter((operation) => operation.workstationTypeId === targetId);
+  }, [activeOperations, selectedWorkstationTypeId]);
 
   const [authorizedEmployee, setAuthorizedEmployee] = useState<Employee | null>(null);
   const [authorizedToken, setAuthorizedToken] = useState("");
@@ -121,13 +145,13 @@ export function WorkerTerminalView({
   }, []);
 
   useEffect(() => {
-    if (activeOperations.length === 0) {
+    if (visibleOperations.length === 0) {
       return;
     }
 
     if (
       lockedOperationCode &&
-      activeOperations.some((operation) => operation.code === lockedOperationCode)
+      visibleOperations.some((operation) => operation.code === lockedOperationCode)
     ) {
       setSelectedOperationCode(lockedOperationCode);
       return;
@@ -135,11 +159,29 @@ export function WorkerTerminalView({
 
     if (
       !selectedOperationCode ||
-      !activeOperations.some((operation) => operation.code === selectedOperationCode)
+      !visibleOperations.some((operation) => operation.code === selectedOperationCode)
     ) {
-      setSelectedOperationCode(activeOperations[0].code);
+      setSelectedOperationCode(visibleOperations[0].code);
     }
-  }, [activeOperations, lockedOperationCode, selectedOperationCode]);
+  }, [visibleOperations, lockedOperationCode, selectedOperationCode]);
+
+  const handleChangeWorkstationType = (nextValue: string) => {
+    setSelectedWorkstationTypeId(nextValue);
+    try {
+      if (nextValue) {
+        window.localStorage.setItem(KIOSK_WORKSTATION_STORAGE_KEY, nextValue);
+      } else {
+        window.localStorage.removeItem(KIOSK_WORKSTATION_STORAGE_KEY);
+      }
+    } catch {
+      return;
+    }
+  };
+
+  const selectedOperation = useMemo(
+    () => activeOperations.find((operation) => operation.code === selectedOperationCode) ?? null,
+    [activeOperations, selectedOperationCode]
+  );
 
   useEffect(() => {
     if (!authorizedEmployee) {
@@ -513,22 +555,49 @@ export function WorkerTerminalView({
           </div>
 
           <form onSubmit={(event) => void handleScanSubmit(event)} className="space-y-4">
-            <div>
-              <label className="mb-1.5 block text-xs font-medium text-slate-400">
-                Поточна операція {isOperationLocked ? "(закріплено за дільницею)" : ""}
-              </label>
-              <select
-                value={selectedOperationCode}
-                disabled={isOperationLocked}
-                onChange={(event) => setSelectedOperationCode(event.target.value)}
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-emerald-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {activeOperations.map((operation) => (
-                  <option key={operation.id} value={operation.code}>
-                    {operation.code} — {operation.name} (норма {operation.normPerHour}/год)
-                  </option>
-                ))}
-              </select>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-400">
+                  Тип робочого місця
+                </label>
+                <select
+                  value={selectedWorkstationTypeId}
+                  disabled={isOperationLocked}
+                  onChange={(event) => handleChangeWorkstationType(event.target.value)}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-emerald-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <option value="">Усі типи робочих місць</option>
+                  {workstationTypes
+                    .filter((item) => item.isActive)
+                    .map((item) => (
+                      <option key={item.id} value={String(item.id)}>
+                        {item.code} — {item.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-400">
+                  Поточна операція {isOperationLocked ? "(закріплено)" : ""}
+                </label>
+                <select
+                  value={selectedOperationCode}
+                  disabled={isOperationLocked || visibleOperations.length === 0}
+                  onChange={(event) => setSelectedOperationCode(event.target.value)}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-emerald-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {visibleOperations.map((operation) => (
+                    <option key={operation.id} value={operation.code}>
+                      {operation.code} — {operation.name} (норма {operation.normPerHour}/год)
+                    </option>
+                  ))}
+                </select>
+                {selectedOperation?.workstationTypeName && (
+                  <div className="mt-1.5 text-[11px] text-sky-300">
+                    Робоче місце: {selectedOperation.workstationTypeCode} — {selectedOperation.workstationTypeName}
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="grid gap-4 sm:grid-cols-3">

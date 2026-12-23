@@ -11,7 +11,9 @@ import type {
   Operation,
   Pallet,
   Product,
-  ShiftBoardResponse
+  ProductRouteStep,
+  ShiftBoardResponse,
+  WorkstationType
 } from "./types/kpi";
 import { ShopBoardView } from "./views/ShopBoardView";
 import { SupervisorCabinetView } from "./views/SupervisorCabinetView";
@@ -22,6 +24,8 @@ export function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [board, setBoard] = useState<ShiftBoardResponse | null>(null);
   const [operations, setOperations] = useState<Operation[]>([]);
+  const [workstationTypes, setWorkstationTypes] = useState<WorkstationType[]>([]);
+  const [productRoutes, setProductRoutes] = useState<ProductRouteStep[]>([]);
   const [pallets, setPallets] = useState<Pallet[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [auxiliaryTasks, setAuxiliaryTasks] = useState<AuxiliaryTask[]>([]);
@@ -33,14 +37,19 @@ export function App() {
 
   const loadCatalogs = useCallback(async () => {
     try {
-      const [operationsData, productsData, tasksData] = await Promise.all([
-        kpiApi.getOperations(),
-        kpiApi.getProducts(),
-        kpiApi.getAuxiliaryTasks()
-      ]);
+      const [operationsData, workstationTypesData, productsData, productRoutesData, tasksData] =
+        await Promise.all([
+          kpiApi.getOperations(),
+          kpiApi.getWorkstationTypes(),
+          kpiApi.getProducts(),
+          kpiApi.getProductRoutes(),
+          kpiApi.getAuxiliaryTasks()
+        ]);
 
       setOperations(operationsData);
+      setWorkstationTypes(workstationTypesData);
       setProducts(productsData);
+      setProductRoutes(productRoutesData);
       setAuxiliaryTasks(tasksData);
       setApiError(null);
     } catch {
@@ -140,6 +149,7 @@ export function App() {
         ) : activeView === "worker" ? (
           <WorkerTerminalView
             operations={operations}
+            workstationTypes={workstationTypes}
             pallets={pallets}
             auxiliaryTasks={auxiliaryTasks}
             auxiliaryLogs={auxiliaryLogs}
@@ -155,6 +165,9 @@ export function App() {
           />
         ) : (
           <SupervisorCabinetView
+            operations={operations}
+            workstationTypes={workstationTypes}
+            productRoutes={productRoutes}
             pallets={pallets}
             products={products}
             auxiliaryTasks={auxiliaryTasks}

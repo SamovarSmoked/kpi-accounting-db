@@ -27,6 +27,30 @@ export interface Employee {
   isActive: boolean;
 }
 
+export interface WorkstationType {
+  id: number;
+  code: string;
+  name: string;
+  isActive: boolean;
+}
+
+export interface ProductRouteStep {
+  id: number;
+  productId: number;
+  operationId: number;
+  stepOrder: number;
+  operationCode: string;
+  operationName: string;
+  workstationTypeId?: number | null;
+  workstationTypeCode?: string | null;
+  workstationTypeName?: string | null;
+}
+
+export interface RouteStepInput {
+  operationId: number;
+  stepOrder: number;
+}
+
 export interface Operation {
   id: number;
   code: string;
@@ -39,6 +63,9 @@ export interface Operation {
   version: number;
   isActive: boolean;
   minSecondsBetweenScans?: number | null;
+  workstationTypeId?: number | null;
+  workstationTypeCode?: string | null;
+  workstationTypeName?: string | null;
 }
 
 export interface Product {
@@ -191,6 +218,24 @@ export interface CreateEmployeePayload {
   roleTitle: string;
 }
 
+export interface CreateWorkstationTypePayload {
+  code: string;
+  name: string;
+}
+
+export interface CreateProductPayload {
+  sku: string;
+  name: string;
+  unitCost: number;
+  salePrice: number;
+  routeSteps?: RouteStepInput[];
+}
+
+export interface ProductWithRouteResponse {
+  product: Product;
+  routeSteps: ProductRouteStep[];
+}
+
 export interface CreateOperationPayload {
   code: string;
   name: string;
@@ -198,6 +243,7 @@ export interface CreateOperationPayload {
   kpiWeight: number;
   isPacking: boolean;
   isFinalSale: boolean;
+  workstationTypeId?: number | null;
 }
 
 export interface CreatePalletPayload {

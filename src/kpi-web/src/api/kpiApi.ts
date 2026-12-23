@@ -4,18 +4,24 @@ import type {
   CreateEmployeePayload,
   CreateOperationPayload,
   CreatePalletPayload,
+  CreateProductPayload,
   CreateScanPayload,
+  CreateWorkstationTypePayload,
   Employee,
   HealthResponse,
   Operation,
   Pallet,
   Product,
+  ProductRouteStep,
+  ProductWithRouteResponse,
+  RouteStepInput,
   ScanOutcome,
   Shift,
   ShiftBoardResponse,
   ShiftPayrollResponse,
   TsplPrinterStatusResponse,
-  TsplPrintResponse
+  TsplPrintResponse,
+  WorkstationType
 } from "../types/kpi";
 
 const SUPERVISOR_PIN_STORAGE_KEY = "kpi.supervisorPin";
@@ -144,6 +150,18 @@ export const kpiApi = {
     return requestJson<Employee>(`/api/employees/resolve?code=${encodeURIComponent(code)}`);
   },
 
+  getWorkstationTypes(): Promise<WorkstationType[]> {
+    return requestJson<WorkstationType[]>("/api/workstation-types");
+  },
+
+  createWorkstationType(payload: CreateWorkstationTypePayload): Promise<WorkstationType> {
+    return requestJson<WorkstationType>("/api/workstation-types", {
+      method: "POST",
+      headers: supervisorHeaders(),
+      body: JSON.stringify(payload)
+    });
+  },
+
   getOperations(): Promise<Operation[]> {
     return requestJson<Operation[]>("/api/operations");
   },
@@ -170,6 +188,27 @@ export const kpiApi = {
 
   getProducts(): Promise<Product[]> {
     return requestJson<Product[]>("/api/products");
+  },
+
+  getProductRoutes(productId?: number): Promise<ProductRouteStep[]> {
+    const query = productId !== undefined ? `?productId=${encodeURIComponent(String(productId))}` : "";
+    return requestJson<ProductRouteStep[]>(`/api/products/routes${query}`);
+  },
+
+  createProduct(payload: CreateProductPayload): Promise<ProductWithRouteResponse> {
+    return requestJson<ProductWithRouteResponse>("/api/products", {
+      method: "POST",
+      headers: supervisorHeaders(),
+      body: JSON.stringify(payload)
+    });
+  },
+
+  updateProductRoute(productId: number, routeSteps: RouteStepInput[]): Promise<ProductRouteStep[]> {
+    return requestJson<ProductRouteStep[]>(`/api/products/${productId}/route`, {
+      method: "PUT",
+      headers: supervisorHeaders(),
+      body: JSON.stringify({ routeSteps })
+    });
   },
 
   async submitScan(payload: CreateScanPayload): Promise<ScanOutcome> {

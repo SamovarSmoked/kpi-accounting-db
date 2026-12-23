@@ -1,5 +1,7 @@
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   Bluetooth,
   Check,
   Coins,
@@ -25,9 +27,12 @@ import type {
   AuxiliaryTask,
   AuxiliaryWorkLog,
   Employee,
+  Operation,
   Pallet,
   Product,
-  ShiftPayrollResponse
+  ProductRouteStep,
+  ShiftPayrollResponse,
+  WorkstationType
 } from "../types/kpi";
 import {
   buildTsplLabel,
@@ -39,6 +44,9 @@ import {
 } from "../utils/tsplPrinter";
 
 interface SupervisorCabinetViewProps {
+  operations: Operation[];
+  workstationTypes: WorkstationType[];
+  productRoutes: ProductRouteStep[];
   pallets: Pallet[];
   products: Product[];
   auxiliaryTasks: AuxiliaryTask[];
@@ -47,7 +55,7 @@ interface SupervisorCabinetViewProps {
   onRefresh: () => Promise<void>;
 }
 
-type ManagementTab = "employee" | "operation" | "pallet";
+type ManagementTab = "employee" | "product" | "operation" | "workstation" | "pallet";
 type QrCatalogTab = "employees" | "pallets";
 
 function buildEmployeeQrTarget(employee: Employee): QrLabelTarget {
@@ -77,6 +85,9 @@ function buildPalletQrTarget(pallet: Pallet, products: Product[]): QrLabelTarget
 }
 
 export function SupervisorCabinetView({
+  operations,
+  workstationTypes,
+  productRoutes,
   pallets,
   products,
   auxiliaryTasks,
@@ -133,12 +144,51 @@ export function SupervisorCabinetView({
   const [opName, setOpName] = useState("");
   const [opNorm, setOpNorm] = useState("20");
   const [opWeight, setOpWeight] = useState("1.0");
+  const [opWorkstationTypeId, setOpWorkstationTypeId] = useState("");
   const [opIsPacking, setOpIsPacking] = useState(false);
   const [opIsFinalSale, setOpIsFinalSale] = useState(false);
+
+  const [wsCode, setWsCode] = useState("");
+  const [wsName, setWsName] = useState("");
+
+  const [productSku, setProductSku] = useState("");
+  const [productName, setProductName] = useState("");
+  const [productUnitCost, setProductUnitCost] = useState("100");
+  const [productSalePrice, setProductSalePrice] = useState("200");
+  const [draftRouteOperationIds, setDraftRouteOperationIds] = useState<number[]>([]);
+  const [routeOperationToAdd, setRouteOperationToAdd] = useState("");
+  const [showInlineCustomOp, setShowInlineCustomOp] = useState(false);
+  const [inlineOpCode, setInlineOpCode] = useState("");
+  const [inlineOpName, setInlineOpName] = useState("");
+  const [inlineOpNorm, setInlineOpNorm] = useState("20");
+  const [inlineOpWorkstationTypeId, setInlineOpWorkstationTypeId] = useState("");
+  const [inlineOpIsPacking, setInlineOpIsPacking] = useState(false);
+  const [inlineOpIsFinalSale, setInlineOpIsFinalSale] = useState(false);
 
   const [palletQr, setPalletQr] = useState("");
   const [palletProductId, setPalletProductId] = useState("");
   const [palletQty, setPalletQty] = useState("50");
+
+  const activeOperations = useMemo(
+    () => operations.filter((operation) => operation.isActive),
+    [operations]
+  );
+
+  const routesByProductId = useMemo(() => {
+    const map = new Map<number, ProductRouteStep[]>();
+    for (const step of productRoutes) {
+      const existing = map.get(step.productId) ?? [];
+      existing.push(step);
+      map.set(step.productId, existing);
+    }
+    for (const [key, steps] of map.entries()) {
+      map.set(
+        key,
+        [...steps].sort((left, right) => left.stepOrder - right.stepOrder)
+      );
+    }
+    return map;
+  }, [productRoutes]);
 
   useEffect(() => {
     if (!palletProductId && products.length > 0) {
@@ -567,10 +617,12 @@ export function SupervisorCabinetView({
         normPerHour: Number(opNorm),
         kpiWeight: Number(opWeight),
         isPacking: opIsPacking,
-        isFinalSale: opIsFinalSale
+        isFinalSale: opIsFinalSale,
+        workstationTypeId: opWorkstationTypeId ? Number(opWorkstationTypeId) : null
       });
       setOpCode("");
       setOpName("");
+      setOpWorkstationTypeId("");
       setActionMessage({ tone: "ok", text: `Додано операцію ${created.code} — ${created.name}.` });
       await onRefresh();
     } catch (error) {
@@ -578,6 +630,147 @@ export function SupervisorCabinetView({
         setActionMessage({
           tone: "err",
           text: error instanceof ApiRequestError ? error.message : "Не вдалося додати операцію."
+        });
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleCreateWorkstationType = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setIsBusy(true);
+    try {
+      const created = await kpiApi.createWorkstationType({
+        code: wsCode.trim(),
+        name: wsName.trim()
+      });
+      setWsCode("");
+      setWsName("");
+      setActionMessage({
+        tone: "ok",
+        text: `Додано тип робочого місця ${created.code} — ${created.name}.`
+      });
+      await onRefresh();
+    } catch (error) {
+      if (!handleUnauthorizedError(error)) {
+        setActionMessage({
+          tone: "err",
+          text:
+            error instanceof ApiRequestError
+              ? error.message
+              : "Не вдалося додати тип робочого місця."
+        });
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleAddDraftStep = () => {
+    const operationId = Number(routeOperationToAdd);
+    if (!operationId || draftRouteOperationIds.includes(operationId)) {
+      return;
+    }
+    setDraftRouteOperationIds((previous) => [...previous, operationId]);
+    setRouteOperationToAdd("");
+  };
+
+  const handleMoveDraftStep = (index: number, direction: -1 | 1) => {
+    const targetIndex = index + direction;
+    if (targetIndex < 0 || targetIndex >= draftRouteOperationIds.length) {
+      return;
+    }
+    setDraftRouteOperationIds((previous) => {
+      const next = [...previous];
+      const temp = next[index];
+      next[index] = next[targetIndex];
+      next[targetIndex] = temp;
+      return next;
+    });
+  };
+
+  const handleRemoveDraftStep = (operationId: number) => {
+    setDraftRouteOperationIds((previous) => previous.filter((id) => id !== operationId));
+  };
+
+  const handleCreateInlineCustomOperation = async () => {
+    if (!inlineOpCode.trim() || !inlineOpName.trim() || Number(inlineOpNorm) <= 0) {
+      setActionMessage({
+        tone: "err",
+        text: "Для кастомної операції заповніть код, назву та норму > 0."
+      });
+      return;
+    }
+    setIsBusy(true);
+    try {
+      const created = await kpiApi.createOperation({
+        code: inlineOpCode.trim(),
+        name: inlineOpName.trim(),
+        normPerHour: Number(inlineOpNorm),
+        kpiWeight: 1.0,
+        isPacking: inlineOpIsPacking,
+        isFinalSale: inlineOpIsFinalSale,
+        workstationTypeId: inlineOpWorkstationTypeId ? Number(inlineOpWorkstationTypeId) : null
+      });
+      setInlineOpCode("");
+      setInlineOpName("");
+      setInlineOpWorkstationTypeId("");
+      setInlineOpIsPacking(false);
+      setInlineOpIsFinalSale(false);
+      setShowInlineCustomOp(false);
+      setDraftRouteOperationIds((previous) =>
+        previous.includes(created.id) ? previous : [...previous, created.id]
+      );
+      setActionMessage({
+        tone: "ok",
+        text: `Створено операцію ${created.code} та додано в маршрут виробу.`
+      });
+      await onRefresh();
+    } catch (error) {
+      if (!handleUnauthorizedError(error)) {
+        setActionMessage({
+          tone: "err",
+          text:
+            error instanceof ApiRequestError ? error.message : "Не вдалося створити операцію."
+        });
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleCreateProduct = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setIsBusy(true);
+    try {
+      const routeSteps = draftRouteOperationIds.map((operationId, index) => ({
+        operationId,
+        stepOrder: (index + 1) * 10
+      }));
+      const created = await kpiApi.createProduct({
+        sku: productSku.trim(),
+        name: productName.trim(),
+        unitCost: Number(productUnitCost),
+        salePrice: Number(productSalePrice),
+        routeSteps
+      });
+      setProductSku("");
+      setProductName("");
+      setDraftRouteOperationIds([]);
+      setActionMessage({
+        tone: "ok",
+        text:
+          created.routeSteps.length > 0
+            ? `Додано виріб ${created.product.sku} з маршрутом (${created.routeSteps.length} етап.).`
+            : `Додано виріб ${created.product.sku} (базовий маршрут).`
+      });
+      await onRefresh();
+    } catch (error) {
+      if (!handleUnauthorizedError(error)) {
+        setActionMessage({
+          tone: "err",
+          text: error instanceof ApiRequestError ? error.message : "Не вдалося додати виріб."
         });
       }
     } finally {
@@ -958,7 +1151,7 @@ export function SupervisorCabinetView({
                         {pallet.qrCode}
                       </div>
                       <div className="text-xs text-slate-400">
-                        {pallet.plannedQty} шт. · {pallet.status}
+                        {pallet.availableQty ?? pallet.plannedQty}/{pallet.plannedQty} шт. · {pallet.status}
                       </div>
                       <div className="mt-2 flex flex-wrap items-center gap-1.5">
                         {serverBtEnabled && (
@@ -1161,7 +1354,7 @@ export function SupervisorCabinetView({
 
         <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 shadow-lg">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setManagementTab("employee")}
@@ -1175,6 +1368,17 @@ export function SupervisorCabinetView({
               </button>
               <button
                 type="button"
+                onClick={() => setManagementTab("product")}
+                className={`rounded-lg px-3 py-1.5 text-sm font-medium ${
+                  managementTab === "product"
+                    ? "bg-emerald-500 text-slate-950"
+                    : "bg-slate-800 text-slate-300 hover:text-white"
+                }`}
+              >
+                Виріб і маршрут
+              </button>
+              <button
+                type="button"
                 onClick={() => setManagementTab("operation")}
                 className={`rounded-lg px-3 py-1.5 text-sm font-medium ${
                   managementTab === "operation"
@@ -1183,6 +1387,17 @@ export function SupervisorCabinetView({
                 }`}
               >
                 Нова операція
+              </button>
+              <button
+                type="button"
+                onClick={() => setManagementTab("workstation")}
+                className={`rounded-lg px-3 py-1.5 text-sm font-medium ${
+                  managementTab === "workstation"
+                    ? "bg-emerald-500 text-slate-950"
+                    : "bg-slate-800 text-slate-300 hover:text-white"
+                }`}
+              >
+                Робочі місця
               </button>
               <button
                 type="button"
@@ -1247,9 +1462,316 @@ export function SupervisorCabinetView({
             </form>
           )}
 
+          {managementTab === "product" && (
+            <div className="space-y-5">
+              <form onSubmit={(event) => void handleCreateProduct(event)} className="space-y-4">
+                <div className="grid gap-3 sm:grid-cols-4">
+                  <input
+                    type="text"
+                    required
+                    placeholder="SKU (напр. GPU-RX-900)"
+                    value={productSku}
+                    onChange={(event) => setProductSku(event.target.value)}
+                    className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    required
+                    placeholder="Назва виробу"
+                    value={productName}
+                    onChange={(event) => setProductName(event.target.value)}
+                    className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                  />
+                  <input
+                    type="number"
+                    required
+                    min="0"
+                    step="0.01"
+                    placeholder="Собівартість"
+                    value={productUnitCost}
+                    onChange={(event) => setProductUnitCost(event.target.value)}
+                    className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm tabular-nums text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                  <input
+                    type="number"
+                    required
+                    min="0"
+                    step="0.01"
+                    placeholder="Ціна продажу"
+                    value={productSalePrice}
+                    onChange={(event) => setProductSalePrice(event.target.value)}
+                    className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm tabular-nums text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+
+                <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                      Конструктор маршруту (якщо порожній — діє базовий)
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowInlineCustomOp((previous) => !previous)}
+                      className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-xs font-semibold text-sky-300 hover:bg-sky-500/25"
+                    >
+                      {showInlineCustomOp ? "Сховати форму" : "+ Створити кастомну операцію"}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={routeOperationToAdd}
+                      onChange={(event) => setRouteOperationToAdd(event.target.value)}
+                      className="min-w-60 flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                    >
+                      <option value="">— Оберіть готовий етап —</option>
+                      {activeOperations
+                        .filter((operation) => !draftRouteOperationIds.includes(operation.id))
+                        .map((operation) => (
+                          <option key={operation.id} value={String(operation.id)}>
+                            {operation.code} — {operation.name}
+                            {operation.workstationTypeCode ? ` [${operation.workstationTypeCode}]` : ""}
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={handleAddDraftStep}
+                      disabled={!routeOperationToAdd}
+                      className="flex items-center gap-1 rounded-xl bg-slate-800 px-3.5 py-2 text-sm font-medium text-emerald-300 hover:bg-slate-700 disabled:opacity-40"
+                    >
+                      <Plus className="h-4 w-4" />
+                      Додати крок
+                    </button>
+                  </div>
+
+                  {showInlineCustomOp && (
+                    <div className="rounded-xl border border-sky-500/30 bg-slate-900 p-3 space-y-2.5">
+                      <div className="grid gap-2.5 sm:grid-cols-4">
+                        <input
+                          type="text"
+                          placeholder="Код (напр. OP-LASER)"
+                          value={inlineOpCode}
+                          onChange={(event) => setInlineOpCode(event.target.value)}
+                          className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          placeholder="Назва етапу"
+                          value={inlineOpName}
+                          onChange={(event) => setInlineOpName(event.target.value)}
+                          className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                        />
+                        <input
+                          type="number"
+                          min="0.1"
+                          step="0.1"
+                          placeholder="Норма / год"
+                          value={inlineOpNorm}
+                          onChange={(event) => setInlineOpNorm(event.target.value)}
+                          className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs tabular-nums text-white focus:border-sky-500 focus:outline-none"
+                        />
+                        <select
+                          value={inlineOpWorkstationTypeId}
+                          onChange={(event) => setInlineOpWorkstationTypeId(event.target.value)}
+                          className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+                        >
+                          <option value="">Тип робочого місця...</option>
+                          {workstationTypes
+                            .filter((item) => item.isActive)
+                            .map((item) => (
+                              <option key={item.id} value={String(item.id)}>
+                                {item.code} — {item.name}
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+                        <div className="flex items-center gap-4">
+                          <label className="flex items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={inlineOpIsPacking}
+                              onChange={(event) => setInlineOpIsPacking(event.target.checked)}
+                              className="rounded border-slate-600 bg-slate-950 text-emerald-500"
+                            />
+                            Пакування
+                          </label>
+                          <label className="flex items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={inlineOpIsFinalSale}
+                              onChange={(event) => setInlineOpIsFinalSale(event.target.checked)}
+                              className="rounded border-slate-600 bg-slate-950 text-emerald-500"
+                            />
+                            Фінальний продаж
+                          </label>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleCreateInlineCustomOperation()}
+                          className="rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+                        >
+                          Створити й додати в маршрут
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {draftRouteOperationIds.length === 0 ? (
+                    <div className="text-xs text-slate-500">
+                      Етапи ще не додані — виріб використовуватиме базовий порядок усіх активних операцій.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {draftRouteOperationIds.map((operationId, index) => {
+                        const operation = operations.find((item) => item.id === operationId);
+                        if (!operation) {
+                          return null;
+                        }
+                        return (
+                          <div
+                            key={operation.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900 px-3 py-2 text-xs"
+                          >
+                            <div className="flex items-center gap-2.5">
+                              <span className="rounded bg-emerald-500/20 px-2 py-0.5 font-mono font-bold tabular-nums text-emerald-300">
+                                {(index + 1) * 10}
+                              </span>
+                              <span className="font-mono font-semibold text-white">{operation.code}</span>
+                              <span className="text-slate-300">{operation.name}</span>
+                              {operation.workstationTypeName && (
+                                <span className="rounded bg-sky-500/15 px-2 py-0.5 text-[11px] text-sky-300">
+                                  {operation.workstationTypeCode}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={index === 0}
+                                onClick={() => handleMoveDraftStep(index, -1)}
+                                className="rounded bg-slate-800 p-1 text-slate-300 hover:bg-slate-700 disabled:opacity-35"
+                              >
+                                <ArrowUp className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={index === draftRouteOperationIds.length - 1}
+                                onClick={() => handleMoveDraftStep(index, 1)}
+                                className="rounded bg-slate-800 p-1 text-slate-300 hover:bg-slate-700 disabled:opacity-35"
+                              >
+                                <ArrowDown className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveDraftStep(operation.id)}
+                                className="rounded bg-rose-500/15 p-1 text-rose-300 hover:bg-rose-500/25"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={isBusy}
+                    className="flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Зберегти виріб і маршрут
+                  </button>
+                </div>
+              </form>
+
+              <div className="space-y-2">
+                <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Наявні вироби ({products.length})
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {products.map((product) => {
+                    const steps = routesByProductId.get(product.id) ?? [];
+                    return (
+                      <div
+                        key={product.id}
+                        className="rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-semibold text-emerald-400">{product.sku}</span>
+                          <span className="tabular-nums text-slate-400">
+                            {product.unitCost} / {product.salePrice}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 font-medium text-white">{product.name}</div>
+                        <div className="mt-1.5 text-[11px] text-slate-400">
+                          {steps.length > 0
+                            ? steps.map((step) => step.operationCode).join(" → ")
+                            : "Базовий маршрут (усі активні операції)"}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {managementTab === "workstation" && (
+            <div className="space-y-4">
+              <form
+                onSubmit={(event) => void handleCreateWorkstationType(event)}
+                className="grid gap-3 sm:grid-cols-3"
+              >
+                <input
+                  type="text"
+                  required
+                  placeholder="Код (напр. WS-LASER)"
+                  value={wsCode}
+                  onChange={(event) => setWsCode(event.target.value)}
+                  className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  required
+                  placeholder="Назва типу робочого місця"
+                  value={wsName}
+                  onChange={(event) => setWsName(event.target.value)}
+                  className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={isBusy}
+                  className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                >
+                  <Plus className="h-4 w-4" />
+                  Додати тип місця
+                </button>
+              </form>
+
+              <div className="grid gap-2.5 sm:grid-cols-3">
+                {workstationTypes.map((item) => (
+                  <div
+                    key={item.id}
+                    className="rounded-xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="font-mono font-semibold text-sky-300">{item.code}</div>
+                    <div className="mt-0.5 text-slate-200">{item.name}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {managementTab === "operation" && (
             <form onSubmit={(event) => void handleCreateOperation(event)} className="space-y-3">
-              <div className="grid gap-3 sm:grid-cols-4">
+              <div className="grid gap-3 sm:grid-cols-5">
                 <input
                   type="text"
                   required
@@ -1286,6 +1808,20 @@ export function SupervisorCabinetView({
                   onChange={(event) => setOpWeight(event.target.value)}
                   className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm tabular-nums text-white focus:border-emerald-500 focus:outline-none"
                 />
+                <select
+                  value={opWorkstationTypeId}
+                  onChange={(event) => setOpWorkstationTypeId(event.target.value)}
+                  className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                >
+                  <option value="">Без прив'язки до місця</option>
+                  {workstationTypes
+                    .filter((item) => item.isActive)
+                    .map((item) => (
+                      <option key={item.id} value={String(item.id)}>
+                        {item.code} — {item.name}
+                      </option>
+                    ))}
+                </select>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-4 text-xs text-slate-300">
