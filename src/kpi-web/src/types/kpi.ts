@@ -21,7 +21,7 @@ export interface Employee {
   id: number;
   fullName: string;
   badgeCode: string;
-  qrToken: string;
+  qrToken?: string;
   defaultShiftId: number | null;
   roleTitle: string;
   isActive: boolean;
@@ -38,6 +38,7 @@ export interface Operation {
   isFinalSale: boolean;
   version: number;
   isActive: boolean;
+  minSecondsBetweenScans?: number | null;
 }
 
 export interface Product {
@@ -54,6 +55,8 @@ export interface Pallet {
   productId: number;
   plannedQty: number;
   status: string;
+  lastCompletedOrder?: number;
+  availableQty?: number;
 }
 
 export interface OperationStats {

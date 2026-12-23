@@ -18,6 +18,33 @@ import type {
   TsplPrintResponse
 } from "../types/kpi";
 
+const SUPERVISOR_PIN_STORAGE_KEY = "kpi.supervisorPin";
+
+export function getSupervisorPin(): string {
+  try {
+    return window.sessionStorage.getItem(SUPERVISOR_PIN_STORAGE_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function setSupervisorPin(pin: string | null): void {
+  try {
+    if (!pin) {
+      window.sessionStorage.removeItem(SUPERVISOR_PIN_STORAGE_KEY);
+    } else {
+      window.sessionStorage.setItem(SUPERVISOR_PIN_STORAGE_KEY, pin);
+    }
+  } catch {
+    return;
+  }
+}
+
+function supervisorHeaders(): Record<string, string> {
+  const pin = getSupervisorPin();
+  return pin ? { "X-Supervisor-Pin": pin } : {};
+}
+
 export class ApiRequestError extends Error {
   public readonly statusCode: number;
   public readonly errorCode: string | null;
@@ -71,12 +98,27 @@ export const kpiApi = {
     return requestJson<ShiftBoardResponse>("/api/board");
   },
 
+  verifySupervisorPin(pin: string): Promise<{ authorized: boolean }> {
+    return requestJson<{ authorized: boolean }>("/api/supervisor/verify", {
+      method: "POST",
+      body: JSON.stringify({ pin })
+    });
+  },
+
+  getSupervisorEmployees(): Promise<Employee[]> {
+    return requestJson<Employee[]>("/api/supervisor/employees", {
+      headers: supervisorHeaders()
+    });
+  },
+
   getShiftPayroll(baseHourlyRate?: number): Promise<ShiftPayrollResponse> {
     const query =
       baseHourlyRate !== undefined && Number.isFinite(baseHourlyRate)
         ? `?baseHourlyRate=${encodeURIComponent(String(baseHourlyRate))}`
         : "";
-    return requestJson<ShiftPayrollResponse>(`/api/payroll/shift${query}`);
+    return requestJson<ShiftPayrollResponse>(`/api/payroll/shift${query}`, {
+      headers: supervisorHeaders()
+    });
   },
 
   getEmployees(): Promise<Employee[]> {
@@ -86,13 +128,15 @@ export const kpiApi = {
   createEmployee(payload: CreateEmployeePayload): Promise<Employee> {
     return requestJson<Employee>("/api/employees", {
       method: "POST",
+      headers: supervisorHeaders(),
       body: JSON.stringify(payload)
     });
   },
 
   regenerateEmployeeQr(employeeId: number): Promise<Employee> {
     return requestJson<Employee>(`/api/employees/${employeeId}/regenerate-qr`, {
-      method: "POST"
+      method: "POST",
+      headers: supervisorHeaders()
     });
   },
 
@@ -107,6 +151,7 @@ export const kpiApi = {
   createOperation(payload: CreateOperationPayload): Promise<Operation> {
     return requestJson<Operation>("/api/operations", {
       method: "POST",
+      headers: supervisorHeaders(),
       body: JSON.stringify(payload)
     });
   },
@@ -118,6 +163,7 @@ export const kpiApi = {
   createPallet(payload: CreatePalletPayload): Promise<Pallet> {
     return requestJson<Pallet>("/api/pallets", {
       method: "POST",
+      headers: supervisorHeaders(),
       body: JSON.stringify(payload)
     });
   },
@@ -187,13 +233,15 @@ export const kpiApi = {
   approveAuxiliary(id: number, approvedBy: string, approve: boolean): Promise<AuxiliaryWorkLog> {
     return requestJson<AuxiliaryWorkLog>(`/api/auxiliary/${id}/approve`, {
       method: "POST",
+      headers: supervisorHeaders(),
       body: JSON.stringify({ approvedBy, approve })
     });
   },
 
   switchToNextShift(): Promise<Shift> {
     return requestJson<Shift>("/api/shifts/next", {
-      method: "POST"
+      method: "POST",
+      headers: supervisorHeaders()
     });
   },
 
@@ -204,6 +252,7 @@ export const kpiApi = {
   printTsplViaServer(bluetoothMac: string, tsplContent: string): Promise<TsplPrintResponse> {
     return requestJson<TsplPrintResponse>("/api/printers/tspl/print", {
       method: "POST",
+      headers: supervisorHeaders(),
       body: JSON.stringify({ bluetoothMac, tsplContent })
     });
   }

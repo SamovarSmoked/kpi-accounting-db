@@ -1,8 +1,10 @@
-import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Lock,
+  LogOut,
   Play,
   QrCode,
   Square,
@@ -19,8 +21,10 @@ import type {
   Pallet
 } from "../types/kpi";
 
+const KIOSK_OPERATION_STORAGE_KEY = "kpi.kioskLockedOperation";
+const INACTIVITY_TIMEOUT_MS = 30000;
+
 interface WorkerTerminalViewProps {
-  employees: Employee[];
   operations: Operation[];
   pallets: Pallet[];
   auxiliaryTasks: AuxiliaryTask[];
@@ -62,8 +66,15 @@ function getMultiplierBadgeClass(multiplier: number): string {
   return "bg-amber-500/20 text-amber-300 ring-amber-500/40";
 }
 
+function loadLockedOperationCode(): string {
+  try {
+    return window.localStorage.getItem(KIOSK_OPERATION_STORAGE_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
 export function WorkerTerminalView({
-  employees,
   operations,
   pallets,
   auxiliaryTasks,
@@ -71,66 +82,93 @@ export function WorkerTerminalView({
   employeeSummaries,
   onRefresh
 }: WorkerTerminalViewProps) {
-  const activeEmployees = useMemo(
-    () => employees.filter((employee) => employee.isActive),
-    [employees]
-  );
   const activeOperations = useMemo(
     () => operations.filter((operation) => operation.isActive),
     [operations]
   );
 
-  const [badgeFilter, setBadgeFilter] = useState("");
-  const [selectedBadge, setSelectedBadge] = useState("");
-  const [selectedOperationCode, setSelectedOperationCode] = useState("");
+  const [authorizedEmployee, setAuthorizedEmployee] = useState<Employee | null>(null);
+  const [authorizedToken, setAuthorizedToken] = useState("");
+  const [lockedOperationCode, setLockedOperationCode] = useState<string>(() =>
+    loadLockedOperationCode()
+  );
+  const [selectedOperationCode, setSelectedOperationCode] = useState<string>(() =>
+    loadLockedOperationCode()
+  );
   const [palletQrCode, setPalletQrCode] = useState("");
   const [defectQty, setDefectQty] = useState("0");
-  const [twoBeepMode, setTwoBeepMode] = useState(true);
-  const [resetAfterScan, setResetAfterScan] = useState(false);
+  const [resetAfterScan, setResetAfterScan] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [activityTick, setActivityTick] = useState(0);
   const palletInputRef = useRef<HTMLInputElement | null>(null);
 
-  const filteredEmployees = useMemo(() => {
-    const query = badgeFilter.trim().toLowerCase();
-    if (!query) {
-      return activeEmployees;
-    }
-    return activeEmployees.filter(
-      (employee) =>
-        employee.badgeCode.toLowerCase().includes(query) ||
-        employee.fullName.toLowerCase().includes(query)
-    );
-  }, [activeEmployees, badgeFilter]);
+  const focusPalletInput = useCallback(() => {
+    window.setTimeout(() => {
+      palletInputRef.current?.focus();
+    }, 0);
+  }, []);
+
+  const clearAuthorization = useCallback(() => {
+    setAuthorizedEmployee(null);
+    setAuthorizedToken("");
+    setDefectQty("0");
+  }, []);
+
+  const bumpActivity = useCallback(() => {
+    setActivityTick((previous) => previous + 1);
+  }, []);
 
   useEffect(() => {
-    if (!resetAfterScan && !selectedBadge && activeEmployees.length > 0) {
-      setSelectedBadge(activeEmployees[0].badgeCode);
+    if (activeOperations.length === 0) {
+      return;
     }
-  }, [activeEmployees, selectedBadge, resetAfterScan]);
 
-  useEffect(() => {
-    if (!selectedOperationCode && activeOperations.length > 0) {
+    if (
+      lockedOperationCode &&
+      activeOperations.some((operation) => operation.code === lockedOperationCode)
+    ) {
+      setSelectedOperationCode(lockedOperationCode);
+      return;
+    }
+
+    if (
+      !selectedOperationCode ||
+      !activeOperations.some((operation) => operation.code === selectedOperationCode)
+    ) {
       setSelectedOperationCode(activeOperations[0].code);
     }
-  }, [activeOperations, selectedOperationCode]);
+  }, [activeOperations, lockedOperationCode, selectedOperationCode]);
 
-  const selectedEmployee = useMemo(
-    () => activeEmployees.find((employee) => employee.badgeCode === selectedBadge) ?? null,
-    [activeEmployees, selectedBadge]
-  );
+  useEffect(() => {
+    if (!authorizedEmployee) {
+      return;
+    }
+
+    const timeout = window.setTimeout(() => {
+      clearAuthorization();
+      setFeedback({
+        tone: "warning",
+        title: "Сесію бейджа завершено",
+        detail: "Час очікування (30 с) вичерпано. Відскануйте персональний QR-бейдж знову."
+      });
+      focusPalletInput();
+    }, INACTIVITY_TIMEOUT_MS);
+
+    return () => window.clearTimeout(timeout);
+  }, [authorizedEmployee, activityTick, clearAuthorization, focusPalletInput]);
 
   const activeSession = useMemo(() => {
-    if (!selectedEmployee) {
+    if (!authorizedEmployee) {
       return null;
     }
     return (
       auxiliaryLogs.find(
-        (log) => log.employeeId === selectedEmployee.id && log.status === "in_progress"
+        (log) => log.employeeId === authorizedEmployee.id && log.status === "in_progress"
       ) ?? null
     );
-  }, [auxiliaryLogs, selectedEmployee]);
+  }, [auxiliaryLogs, authorizedEmployee]);
 
   useEffect(() => {
     if (!activeSession) {
@@ -143,13 +181,23 @@ export function WorkerTerminalView({
   }, [activeSession]);
 
   const selectedSummary = useMemo(() => {
-    if (!selectedEmployee) {
+    if (!authorizedEmployee) {
       return null;
     }
     return (
-      employeeSummaries.find((row) => row.employeeId === selectedEmployee.id)?.summary ?? null
+      employeeSummaries.find((row) => row.employeeId === authorizedEmployee.id)?.summary ?? null
     );
-  }, [employeeSummaries, selectedEmployee]);
+  }, [employeeSummaries, authorizedEmployee]);
+
+  const recentEmployeeLogs = useMemo(() => {
+    if (!authorizedEmployee) {
+      return [];
+    }
+    return [...auxiliaryLogs]
+      .filter((log) => log.employeeId === authorizedEmployee.id)
+      .sort((left, right) => right.id - left.id)
+      .slice(0, 6);
+  }, [auxiliaryLogs, authorizedEmployee]);
 
   const microTasks = useMemo(
     () => auxiliaryTasks.filter((task) => task.isActive && task.isMicroTask),
@@ -160,10 +208,20 @@ export function WorkerTerminalView({
     [auxiliaryTasks]
   );
 
-  const focusPalletInput = () => {
-    window.setTimeout(() => {
-      palletInputRef.current?.focus();
-    }, 0);
+  const isOperationLocked = lockedOperationCode.length > 0;
+
+  const handleToggleOperationLock = (checked: boolean) => {
+    const nextLocked = checked ? selectedOperationCode : "";
+    setLockedOperationCode(nextLocked);
+    try {
+      if (nextLocked) {
+        window.localStorage.setItem(KIOSK_OPERATION_STORAGE_KEY, nextLocked);
+      } else {
+        window.localStorage.removeItem(KIOSK_OPERATION_STORAGE_KEY);
+      }
+    } catch {
+      return;
+    }
   };
 
   const handleScanSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -173,51 +231,61 @@ export function WorkerTerminalView({
       setFeedback({
         tone: "warning",
         title: "Поле QR порожнє",
-        detail: "Відскануйте персональний бейдж або QR палети."
+        detail: "Відскануйте персональний QR-бейдж (KPIW:...) або QR палети."
       });
       focusPalletInput();
       return;
     }
 
-    if (twoBeepMode) {
-      const normalized = rawCode.toUpperCase();
-      const matchedEmployee = activeEmployees.find(
-        (employee) =>
-          (employee.qrToken && employee.qrToken.toUpperCase() === normalized) ||
-          employee.badgeCode.toUpperCase() === normalized
-      );
-
-      if (matchedEmployee) {
-        setSelectedBadge(matchedEmployee.badgeCode);
+    if (rawCode.toUpperCase().startsWith("KPIW:")) {
+      setIsSubmitting(true);
+      try {
+        const resolved = await kpiApi.resolveEmployee(rawCode);
+        setAuthorizedEmployee(resolved);
+        setAuthorizedToken(rawCode);
+        bumpActivity();
         setPalletQrCode("");
         setFeedback({
           tone: "success",
-          title: `Пік 1 — Авторизовано: ${matchedEmployee.fullName} (${matchedEmployee.badgeCode})`,
-          detail: "Тепер скануйте QR палети для миттєвого зарахування."
+          title: `Пік 1 — Авторизовано: ${resolved.fullName} (${resolved.badgeCode})`,
+          detail: "Тепер відскануйте QR палети або оберіть допоміжну задачу."
         });
-        focusPalletInput();
-        return;
-      }
-
-      if (normalized.startsWith("KPIW:")) {
+      } catch (error) {
+        clearAuthorization();
         setPalletQrCode("");
+        const detail =
+          error instanceof ApiRequestError
+            ? error.message
+            : "Зверніться до майстра зміни, щоб отримати актуальний QR-бейдж.";
         setFeedback({
           tone: "error",
           title: "Бейдж недійсний або перевипущений",
-          detail: "Зверніться до майстра зміни, щоб отримати актуальний QR-бейдж."
+          detail
         });
+      } finally {
+        setIsSubmitting(false);
         focusPalletInput();
-        return;
       }
+      return;
     }
 
-    if (!selectedEmployee || !selectedOperationCode) {
+    if (!authorizedEmployee || !authorizedToken) {
       setFeedback({
         tone: "warning",
         title: "Спочатку авторизуйтесь",
-        detail: "Відскануйте свій персональний QR-бейдж або оберіть робітника зі списку."
+        detail: "Відскануйте свій персональний QR-бейдж (KPIW:...) перед скануванням палети."
       });
       setPalletQrCode("");
+      focusPalletInput();
+      return;
+    }
+
+    if (!selectedOperationCode) {
+      setFeedback({
+        tone: "warning",
+        title: "Не вибрана операція",
+        detail: "Оберіть активну операцію дільниці."
+      });
       focusPalletInput();
       return;
     }
@@ -232,10 +300,11 @@ export function WorkerTerminalView({
       return;
     }
 
+    bumpActivity();
     setIsSubmitting(true);
     try {
       const outcome = await kpiApi.submitScan({
-        badgeCode: selectedEmployee.qrToken || selectedEmployee.badgeCode,
+        badgeCode: authorizedToken,
         operationCode: selectedOperationCode,
         palletQrCode: rawCode,
         defectQty: parsedDefect
@@ -244,13 +313,13 @@ export function WorkerTerminalView({
       const score = outcome.kpi?.score ?? 0;
       setFeedback({
         tone: "success",
-        title: `Зараховано ${selectedEmployee.fullName}: ${rawCode}`,
+        title: `Зараховано ${authorizedEmployee.fullName}: ${rawCode}`,
         detail: `Придатні: ${goodQty.toFixed(2)} шт. | KPI операції: ${score.toFixed(2)}`
       });
       setPalletQrCode("");
       setDefectQty("0");
       if (resetAfterScan) {
-        setSelectedBadge("");
+        clearAuthorization();
       }
       await onRefresh();
     } catch (error) {
@@ -277,12 +346,13 @@ export function WorkerTerminalView({
   };
 
   const handleMicroTask = async (task: AuxiliaryTask) => {
-    if (!selectedBadge) {
+    if (!authorizedToken) {
       return;
     }
+    bumpActivity();
     setIsSubmitting(true);
     try {
-      const log = await kpiApi.recordMicroTask(selectedBadge, task.code);
+      const log = await kpiApi.recordMicroTask(authorizedToken, task.code);
       setFeedback({
         tone: log.status === "pending_approval" ? "warning" : "success",
         title: `Мікрозадача: ${task.name}`,
@@ -299,12 +369,13 @@ export function WorkerTerminalView({
   };
 
   const handleStartTask = async (task: AuxiliaryTask) => {
-    if (!selectedBadge) {
+    if (!authorizedToken) {
       return;
     }
+    bumpActivity();
     setIsSubmitting(true);
     try {
-      await kpiApi.startAuxiliary(selectedBadge, task.code);
+      await kpiApi.startAuxiliary(authorizedToken, task.code);
       setNowMs(Date.now());
       setFeedback({
         tone: "success",
@@ -321,12 +392,13 @@ export function WorkerTerminalView({
   };
 
   const handleStopTask = async () => {
-    if (!selectedBadge) {
+    if (!authorizedToken) {
       return;
     }
+    bumpActivity();
     setIsSubmitting(true);
     try {
-      const completed = await kpiApi.stopAuxiliary(selectedBadge);
+      const completed = await kpiApi.stopAuxiliary(authorizedToken);
       setFeedback({
         tone: completed.status === "pending_approval" ? "warning" : "success",
         title: "Сесію завершено",
@@ -356,18 +428,9 @@ export function WorkerTerminalView({
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5">
               <QrCode className="h-5 w-5 text-emerald-400" />
-              <h2 className="text-lg font-semibold text-white">Сканування бейджа та палети</h2>
+              <h2 className="text-lg font-semibold text-white">Кіоск-термінал «2 піки»</h2>
             </div>
             <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
-              <label className="flex items-center gap-1.5">
-                <input
-                  type="checkbox"
-                  checked={twoBeepMode}
-                  onChange={(event) => setTwoBeepMode(event.target.checked)}
-                  className="rounded border-slate-600 bg-slate-950 text-emerald-500"
-                />
-                Режим «2 піки»
-              </label>
               <label className="flex items-center gap-1.5">
                 <input
                   type="checkbox"
@@ -376,6 +439,16 @@ export function WorkerTerminalView({
                   className="rounded border-slate-600 bg-slate-950 text-amber-500"
                 />
                 Скидати після скану
+              </label>
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={isOperationLocked}
+                  onChange={(event) => handleToggleOperationLock(event.target.checked)}
+                  className="rounded border-slate-600 bg-slate-950 text-sky-500"
+                />
+                <Lock className="h-3.5 w-3.5 text-sky-400" />
+                Закріпити операцію дільниці
               </label>
             </div>
           </div>
@@ -402,47 +475,53 @@ export function WorkerTerminalView({
             </div>
           )}
 
-          <form onSubmit={(event) => void handleScanSubmit(event)} className="space-y-4">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-slate-400">
-                  Швидкий пошук бейджа
-                </label>
-                <input
-                  type="text"
-                  value={badgeFilter}
-                  onChange={(event) => setBadgeFilter(event.target.value)}
-                  placeholder="Код або ПІБ..."
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
-                />
+          <div
+            className={`mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${
+              authorizedEmployee
+                ? "border-emerald-500/40 bg-emerald-500/10"
+                : "border-dashed border-slate-700 bg-slate-950/70"
+            }`}
+          >
+            <div>
+              <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                Поточна авторизація бейджа
               </div>
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-slate-400">
-                  Робітник
-                </label>
-                <select
-                  value={selectedBadge}
-                  onChange={(event) => setSelectedBadge(event.target.value)}
-                  className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-emerald-500 focus:outline-none"
-                >
-                  <option value="">— Відскануйте бейдж —</option>
-                  {filteredEmployees.map((employee) => (
-                    <option key={employee.id} value={employee.badgeCode}>
-                      {employee.badgeCode} — {employee.fullName}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {authorizedEmployee ? (
+                <div className="text-sm font-semibold text-white">
+                  {authorizedEmployee.fullName}{" "}
+                  <span className="font-mono text-emerald-300">({authorizedEmployee.badgeCode})</span>
+                </div>
+              ) : (
+                <div className="text-sm text-amber-300">
+                  Очікування скану персонального QR-бейджа (KPIW:...)
+                </div>
+              )}
             </div>
+            {authorizedEmployee && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearAuthorization();
+                  focusPalletInput();
+                }}
+                className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Завершити сесію бейджа
+              </button>
+            )}
+          </div>
 
+          <form onSubmit={(event) => void handleScanSubmit(event)} className="space-y-4">
             <div>
               <label className="mb-1.5 block text-xs font-medium text-slate-400">
-                Поточна операція
+                Поточна операція {isOperationLocked ? "(закріплено за дільницею)" : ""}
               </label>
               <select
                 value={selectedOperationCode}
+                disabled={isOperationLocked}
                 onChange={(event) => setSelectedOperationCode(event.target.value)}
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-emerald-500 focus:outline-none"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-emerald-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
               >
                 {activeOperations.map((operation) => (
                   <option key={operation.id} value={operation.code}>
@@ -455,9 +534,7 @@ export function WorkerTerminalView({
             <div className="grid gap-4 sm:grid-cols-3">
               <div className="sm:col-span-2">
                 <label className="mb-1.5 block text-xs font-medium text-slate-400">
-                  {twoBeepMode
-                    ? "Універсальне поле сканера (Бейдж KPIW:... або QR палети)"
-                    : "QR-код палети"}
+                  Універсальне поле сканера (Пік 1: KPIW:... → Пік 2: QR палети)
                 </label>
                 <input
                   ref={palletInputRef}
@@ -466,7 +543,7 @@ export function WorkerTerminalView({
                   list="pallet-qr-options"
                   value={palletQrCode}
                   onChange={(event) => setPalletQrCode(event.target.value)}
-                  placeholder={twoBeepMode ? "Пік 1: бейдж → Пік 2: палета" : "Напр. PLT-RTX4070-001"}
+                  placeholder="Пік 1: QR-бейдж → Пік 2: QR палети"
                   className="w-full rounded-xl border border-emerald-500/40 bg-slate-950 px-4 py-3 text-base font-mono text-white placeholder-slate-500 focus:border-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
                 />
                 <datalist id="pallet-qr-options">
@@ -518,9 +595,9 @@ export function WorkerTerminalView({
                   <button
                     key={task.id}
                     type="button"
-                    disabled={isSubmitting || !selectedBadge}
+                    disabled={isSubmitting || !authorizedToken}
                     onClick={() => void handleMicroTask(task)}
-                    className="flex items-center justify-between rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-left transition hover:border-amber-500/60 hover:bg-slate-800 disabled:opacity-50"
+                    className="flex items-center justify-between rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-left transition hover:border-amber-500/60 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <div>
                       <div className="text-sm font-semibold text-white">{task.name}</div>
@@ -553,7 +630,7 @@ export function WorkerTerminalView({
                   </span>
                   <button
                     type="button"
-                    disabled={isSubmitting}
+                    disabled={isSubmitting || !authorizedToken}
                     onClick={() => void handleStopTask()}
                     className="flex items-center gap-1.5 rounded-xl bg-rose-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-rose-400 disabled:opacity-50"
                   >
@@ -569,7 +646,7 @@ export function WorkerTerminalView({
                 <button
                   key={task.id}
                   type="button"
-                  disabled={isSubmitting || !selectedBadge || activeSession !== null}
+                  disabled={isSubmitting || !authorizedToken || activeSession !== null}
                   onClick={() => void handleStartTask(task)}
                   className="flex items-center justify-between rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-left transition hover:border-sky-500/60 hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45"
                 >
@@ -596,7 +673,7 @@ export function WorkerTerminalView({
                 Особистий KPI зміни
               </div>
               <h2 className="text-lg font-semibold text-white">
-                {selectedEmployee ? selectedEmployee.fullName : "Оберіть робітника"}
+                {authorizedEmployee ? authorizedEmployee.fullName : "Відскануйте QR-бейдж"}
               </h2>
             </div>
             {selectedSummary && (
@@ -610,7 +687,9 @@ export function WorkerTerminalView({
 
           {!selectedSummary ? (
             <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/60 p-6 text-center text-sm text-slate-400">
-              За поточну зміну ще немає сканів або допоміжних задач для цього робітника.
+              {authorizedEmployee
+                ? "За поточну зміну ще немає сканів або допоміжних задач для цього робітника."
+                : "Персональна статистика з'явиться після сканування вашого QR-бейджа."}
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-3">
@@ -657,34 +736,31 @@ export function WorkerTerminalView({
 
         <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5 shadow-lg">
           <h3 className="mb-3 text-sm font-semibold text-white">Останні доп. задачі робітника</h3>
-          {!selectedEmployee ? (
-            <div className="text-sm text-slate-400">Немає вибраного робітника.</div>
+          {!authorizedEmployee ? (
+            <div className="text-sm text-slate-400">Авторизуйтесь QR-бейджем для перегляду.</div>
           ) : (
             <div className="space-y-2">
-              {auxiliaryLogs
-                .filter((log) => log.employeeId === selectedEmployee.id)
-                .slice(0, 6)
-                .map((log) => {
-                  const taskName =
-                    auxiliaryTasks.find((task) => task.id === log.taskId)?.name ?? `#${log.taskId}`;
-                  return (
-                    <div
-                      key={log.id}
-                      className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950 px-3 py-2.5 text-xs"
-                    >
-                      <div>
-                        <div className="font-medium text-slate-200">{taskName}</div>
-                        <div className="text-slate-500">
-                          {AUX_STATUS_LABELS[log.status] ?? log.status}
-                        </div>
+              {recentEmployeeLogs.map((log) => {
+                const taskName =
+                  auxiliaryTasks.find((task) => task.id === log.taskId)?.name ?? `#${log.taskId}`;
+                return (
+                  <div
+                    key={log.id}
+                    className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950 px-3 py-2.5 text-xs"
+                  >
+                    <div>
+                      <div className="font-medium text-slate-200">{taskName}</div>
+                      <div className="text-slate-500">
+                        {AUX_STATUS_LABELS[log.status] ?? log.status}
                       </div>
-                      <span className="font-semibold tabular-nums text-slate-300">
-                        {log.durationMinutes.toFixed(1)} хв
-                      </span>
                     </div>
-                  );
-                })}
-              {auxiliaryLogs.filter((log) => log.employeeId === selectedEmployee.id).length === 0 && (
+                    <span className="font-semibold tabular-nums text-slate-300">
+                      {log.durationMinutes.toFixed(1)} хв
+                    </span>
+                  </div>
+                );
+              })}
+              {recentEmployeeLogs.length === 0 && (
                 <div className="text-xs text-slate-500">Записів за цю зміну ще немає.</div>
               )}
             </div>

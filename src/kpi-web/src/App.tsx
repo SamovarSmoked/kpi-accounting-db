@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { WifiOff } from "lucide-react";
 import { kpiApi } from "./api/kpiApi";
 import { TopNavBar } from "./components/TopNavBar";
@@ -7,7 +7,6 @@ import type {
   ActiveView,
   AuxiliaryTask,
   AuxiliaryWorkLog,
-  Employee,
   HealthResponse,
   Operation,
   Pallet,
@@ -22,7 +21,6 @@ export function App() {
   const [activeView, setActiveView] = useState<ActiveView>("worker");
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [board, setBoard] = useState<ShiftBoardResponse | null>(null);
-  const [employees, setEmployees] = useState<Employee[]>([]);
   const [operations, setOperations] = useState<Operation[]>([]);
   const [pallets, setPallets] = useState<Pallet[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -31,36 +29,37 @@ export function App() {
   const [isLoading, setIsLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const refreshTimerRef = useRef<number | null>(null);
 
-  const loadAll = useCallback(async () => {
+  const loadCatalogs = useCallback(async () => {
     try {
-      const [
-        healthData,
-        boardData,
-        employeesData,
-        operationsData,
-        palletsData,
-        productsData,
-        tasksData,
-        logsData
-      ] = await Promise.all([
+      const [operationsData, productsData, tasksData] = await Promise.all([
+        kpiApi.getOperations(),
+        kpiApi.getProducts(),
+        kpiApi.getAuxiliaryTasks()
+      ]);
+
+      setOperations(operationsData);
+      setProducts(productsData);
+      setAuxiliaryTasks(tasksData);
+      setApiError(null);
+    } catch {
+      setApiError("Не вдалося підключитися до API / PostgreSQL. Перевірте, чи запущено сервер.");
+    }
+  }, []);
+
+  const loadLiveState = useCallback(async () => {
+    try {
+      const [healthData, boardData, palletsData, logsData] = await Promise.all([
         kpiApi.getHealth(),
         kpiApi.getBoard(),
-        kpiApi.getEmployees(),
-        kpiApi.getOperations(),
         kpiApi.getPallets(),
-        kpiApi.getProducts(),
-        kpiApi.getAuxiliaryTasks(),
         kpiApi.getAuxiliaryLogs()
       ]);
 
       setHealth(healthData);
       setBoard(boardData);
-      setEmployees(employeesData);
-      setOperations(operationsData);
       setPallets(palletsData);
-      setProducts(productsData);
-      setAuxiliaryTasks(tasksData);
       setAuxiliaryLogs(logsData);
       setApiError(null);
       setRefreshKey((previous) => previous + 1);
@@ -71,13 +70,33 @@ export function App() {
     }
   }, []);
 
+  const loadAll = useCallback(async () => {
+    await Promise.all([loadCatalogs(), loadLiveState()]);
+  }, [loadCatalogs, loadLiveState]);
+
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
 
-  const connectionState = useKpiHub(() => {
-    void loadAll();
-  });
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleLiveRefresh = useCallback(() => {
+    if (refreshTimerRef.current !== null) {
+      window.clearTimeout(refreshTimerRef.current);
+    }
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null;
+      void loadLiveState();
+    }, 150);
+  }, [loadLiveState]);
+
+  const connectionState = useKpiHub(scheduleLiveRefresh);
 
   const pendingApprovalCount = useMemo(
     () => auxiliaryLogs.filter((log) => log.status === "pending_approval").length,
@@ -120,13 +139,12 @@ export function App() {
           </div>
         ) : activeView === "worker" ? (
           <WorkerTerminalView
-            employees={employees}
             operations={operations}
             pallets={pallets}
             auxiliaryTasks={auxiliaryTasks}
             auxiliaryLogs={auxiliaryLogs}
             employeeSummaries={employeeSummaries}
-            onRefresh={loadAll}
+            onRefresh={loadLiveState}
           />
         ) : activeView === "board" ? (
           <ShopBoardView
@@ -137,7 +155,6 @@ export function App() {
           />
         ) : (
           <SupervisorCabinetView
-            employees={employees}
             pallets={pallets}
             products={products}
             auxiliaryTasks={auxiliaryTasks}

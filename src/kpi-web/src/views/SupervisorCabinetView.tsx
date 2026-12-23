@@ -3,6 +3,7 @@ import {
   Bluetooth,
   Check,
   Coins,
+  Lock,
   Plus,
   Printer,
   QrCode,
@@ -13,7 +14,12 @@ import {
   X
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
-import { ApiRequestError, kpiApi } from "../api/kpiApi";
+import {
+  ApiRequestError,
+  getSupervisorPin,
+  kpiApi,
+  setSupervisorPin
+} from "../api/kpiApi";
 import { QrLabelModal, type QrLabelTarget } from "../components/QrLabelModal";
 import type {
   AuxiliaryTask,
@@ -33,7 +39,6 @@ import {
 } from "../utils/tsplPrinter";
 
 interface SupervisorCabinetViewProps {
-  employees: Employee[];
   pallets: Pallet[];
   products: Product[];
   auxiliaryTasks: AuxiliaryTask[];
@@ -72,7 +77,6 @@ function buildPalletQrTarget(pallet: Pallet, products: Product[]): QrLabelTarget
 }
 
 export function SupervisorCabinetView({
-  employees,
   pallets,
   products,
   auxiliaryTasks,
@@ -80,6 +84,12 @@ export function SupervisorCabinetView({
   refreshKey,
   onRefresh
 }: SupervisorCabinetViewProps) {
+  const [isUnlocked, setIsUnlocked] = useState(false);
+  const [isCheckingPin, setIsCheckingPin] = useState(() => getSupervisorPin().length > 0);
+  const [pinInput, setPinInput] = useState("");
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [employees, setEmployees] = useState<Employee[]>([]);
+
   const [approverName, setApproverName] = useState("Майстер зміни");
   const [hourlyRate, setHourlyRate] = useState("150");
   const [payroll, setPayroll] = useState<ShiftPayrollResponse | null>(null);
@@ -136,6 +146,42 @@ export function SupervisorCabinetView({
     }
   }, [products, palletProductId]);
 
+  const lockCabinet = useCallback((message?: string) => {
+    setSupervisorPin(null);
+    setIsUnlocked(false);
+    setEmployees([]);
+    setPayroll(null);
+    setPinInput("");
+    setPinError(message ?? null);
+  }, []);
+
+  const handleUnauthorizedError = useCallback(
+    (error: unknown) => {
+      if (error instanceof ApiRequestError && error.statusCode === 401) {
+        lockCabinet("Сесію майстра скинуто. Введіть PIN знову.");
+        return true;
+      }
+      return false;
+    },
+    [lockCabinet]
+  );
+
+  const loadSupervisorEmployees = useCallback(async () => {
+    try {
+      const list = await kpiApi.getSupervisorEmployees();
+      setEmployees(list);
+    } catch (error) {
+      if (!handleUnauthorizedError(error)) {
+        setActionMessage({
+          tone: "err",
+          text: error instanceof ApiRequestError
+            ? error.message
+            : "Не вдалося завантажити список бейджів."
+        });
+      }
+    }
+  }, [handleUnauthorizedError]);
+
   const loadPayroll = useCallback(async () => {
     const parsedRate = Number(hourlyRate);
     try {
@@ -145,15 +191,78 @@ export function SupervisorCabinetView({
       setPayroll(response);
       setPayrollError(null);
     } catch (error) {
-      setPayrollError(
-        error instanceof ApiRequestError ? error.message : "Не вдалося завантажити розрахунок."
-      );
+      if (!handleUnauthorizedError(error)) {
+        setPayrollError(
+          error instanceof ApiRequestError ? error.message : "Не вдалося завантажити розрахунок."
+        );
+      }
     }
-  }, [hourlyRate]);
+  }, [hourlyRate, handleUnauthorizedError]);
 
   useEffect(() => {
+    const storedPin = getSupervisorPin();
+    if (!storedPin) {
+      setIsCheckingPin(false);
+      return;
+    }
+
+    let cancelled = false;
+    const verifyStored = async () => {
+      try {
+        await kpiApi.verifySupervisorPin(storedPin);
+        if (!cancelled) {
+          setIsUnlocked(true);
+          setPinError(null);
+        }
+      } catch {
+        if (!cancelled) {
+          setSupervisorPin(null);
+          setIsUnlocked(false);
+        }
+      } finally {
+        if (!cancelled) {
+          setIsCheckingPin(false);
+        }
+      }
+    };
+
+    void verifyStored();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isUnlocked) {
+      return;
+    }
     void loadPayroll();
-  }, [loadPayroll, refreshKey]);
+    void loadSupervisorEmployees();
+  }, [isUnlocked, loadPayroll, loadSupervisorEmployees, refreshKey]);
+
+  const handleUnlockSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const candidate = pinInput.trim();
+    if (!candidate) {
+      setPinError("Введіть PIN майстра.");
+      return;
+    }
+
+    setIsBusy(true);
+    try {
+      await kpiApi.verifySupervisorPin(candidate);
+      setSupervisorPin(candidate);
+      setIsUnlocked(true);
+      setPinInput("");
+      setPinError(null);
+    } catch (error) {
+      setPinError(
+        error instanceof ApiRequestError ? error.message : "Не вдалося перевірити PIN."
+      );
+    } finally {
+      setIsBusy(false);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -209,7 +318,7 @@ export function SupervisorCabinetView({
       (employee) =>
         employee.fullName.toLowerCase().includes(query) ||
         employee.badgeCode.toLowerCase().includes(query) ||
-        employee.qrToken.toLowerCase().includes(query)
+        (employee.qrToken ?? "").toLowerCase().includes(query)
     );
   }, [employees, qrSearch]);
 
@@ -319,12 +428,14 @@ export function SupervisorCabinetView({
         text: `Надруковано через серверний BT (${result.bluetoothMac}): ${result.bytesSent} байт.`
       });
     } catch (error) {
-      setActionMessage({
-        tone: "err",
-        text: error instanceof ApiRequestError
-          ? error.message
-          : "Не вдалося виконати друк через серверний BT."
-      });
+      if (!handleUnauthorizedError(error)) {
+        setActionMessage({
+          tone: "err",
+          text: error instanceof ApiRequestError
+            ? error.message
+            : "Не вдалося виконати друк через серверний BT."
+        });
+      }
     } finally {
       setIsBusy(false);
     }
@@ -372,10 +483,12 @@ export function SupervisorCabinetView({
       });
       await onRefresh();
     } catch (error) {
-      setActionMessage({
-        tone: "err",
-        text: error instanceof ApiRequestError ? error.message : "Не вдалося перевипустити QR."
-      });
+      if (!handleUnauthorizedError(error)) {
+        setActionMessage({
+          tone: "err",
+          text: error instanceof ApiRequestError ? error.message : "Не вдалося перевипустити QR."
+        });
+      }
     } finally {
       setIsBusy(false);
     }
@@ -395,10 +508,12 @@ export function SupervisorCabinetView({
       });
       await onRefresh();
     } catch (error) {
-      setActionMessage({
-        tone: "err",
-        text: error instanceof ApiRequestError ? error.message : "Помилка оновлення статусу."
-      });
+      if (!handleUnauthorizedError(error)) {
+        setActionMessage({
+          tone: "err",
+          text: error instanceof ApiRequestError ? error.message : "Помилка оновлення статусу."
+        });
+      }
     } finally {
       setIsBusy(false);
     }
@@ -431,10 +546,12 @@ export function SupervisorCabinetView({
       }
       await onRefresh();
     } catch (error) {
-      setActionMessage({
-        tone: "err",
-        text: error instanceof ApiRequestError ? error.message : "Не вдалося додати працівника."
-      });
+      if (!handleUnauthorizedError(error)) {
+        setActionMessage({
+          tone: "err",
+          text: error instanceof ApiRequestError ? error.message : "Не вдалося додати працівника."
+        });
+      }
     } finally {
       setIsBusy(false);
     }
@@ -457,10 +574,12 @@ export function SupervisorCabinetView({
       setActionMessage({ tone: "ok", text: `Додано операцію ${created.code} — ${created.name}.` });
       await onRefresh();
     } catch (error) {
-      setActionMessage({
-        tone: "err",
-        text: error instanceof ApiRequestError ? error.message : "Не вдалося додати операцію."
-      });
+      if (!handleUnauthorizedError(error)) {
+        setActionMessage({
+          tone: "err",
+          text: error instanceof ApiRequestError ? error.message : "Не вдалося додати операцію."
+        });
+      }
     } finally {
       setIsBusy(false);
     }
@@ -488,10 +607,12 @@ export function SupervisorCabinetView({
       }
       await onRefresh();
     } catch (error) {
-      setActionMessage({
-        tone: "err",
-        text: error instanceof ApiRequestError ? error.message : "Не вдалося додати палету."
-      });
+      if (!handleUnauthorizedError(error)) {
+        setActionMessage({
+          tone: "err",
+          text: error instanceof ApiRequestError ? error.message : "Не вдалося додати палету."
+        });
+      }
     } finally {
       setIsBusy(false);
     }
@@ -504,18 +625,81 @@ export function SupervisorCabinetView({
       setActionMessage({ tone: "ok", text: `Активовано нову зміну: ${nextShift.name}.` });
       await onRefresh();
     } catch (error) {
-      setActionMessage({
-        tone: "err",
-        text: error instanceof ApiRequestError ? error.message : "Не вдалося перемкнути зміну."
-      });
+      if (!handleUnauthorizedError(error)) {
+        setActionMessage({
+          tone: "err",
+          text: error instanceof ApiRequestError ? error.message : "Не вдалося перемкнути зміну."
+        });
+      }
     } finally {
       setIsBusy(false);
     }
   };
 
+  if (isCheckingPin) {
+    return (
+      <div className="flex items-center justify-center rounded-2xl border border-slate-800 bg-slate-900 py-16 text-sm text-slate-400">
+        Перевірка доступу майстра...
+      </div>
+    );
+  }
+
+  if (!isUnlocked) {
+    return (
+      <div className="mx-auto max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-xl">
+        <div className="mb-4 flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-400 ring-1 ring-amber-500/30">
+            <Lock className="h-5 w-5" />
+          </div>
+          <div>
+            <h2 className="text-lg font-semibold text-white">Кабінет майстра</h2>
+            <div className="text-xs text-slate-400">Для доступу введіть PIN-код зміни</div>
+          </div>
+        </div>
+
+        {pinError && (
+          <div className="mb-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-sm text-rose-200">
+            {pinError}
+          </div>
+        )}
+
+        <form onSubmit={(event) => void handleUnlockSubmit(event)} className="space-y-4">
+          <input
+            type="password"
+            autoFocus
+            inputMode="numeric"
+            value={pinInput}
+            onChange={(event) => setPinInput(event.target.value)}
+            placeholder="PIN-код майстра"
+            className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 text-base tracking-widest text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={isBusy}
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+          >
+            <Lock className="h-4 w-4" />
+            {isBusy ? "Перевірка..." : "Розблокувати кабінет"}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <>
       <div className={qrTarget ? "no-print space-y-6" : "space-y-6"}>
+        <div className="flex items-center justify-end">
+          <button
+            type="button"
+            onClick={() => lockCabinet()}
+            className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+          >
+            <Lock className="h-3.5 w-3.5 text-amber-400" />
+            Заблокувати кабінет
+          </button>
+        </div>
+
         {actionMessage && (
           <div
             className={`rounded-xl border px-4 py-3 text-sm ${
