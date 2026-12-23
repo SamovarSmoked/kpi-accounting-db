@@ -1,3 +1,4 @@
+using KpiSystem.Domain;
 using KpiSystem.Storage;
 
 namespace KpiSystem.IntegrationTests;
