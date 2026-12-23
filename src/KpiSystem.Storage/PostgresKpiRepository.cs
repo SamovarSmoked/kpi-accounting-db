@@ -5,6 +5,20 @@ using Npgsql;
 
 namespace KpiSystem.Storage;
 
+public sealed record AtomicScanResult(
+    bool Success,
+    string? ErrorCode,
+    string? ErrorMessage,
+    long ScanEventId,
+    decimal GoodQty,
+    decimal DefectQty,
+    SaleEntry? Sale);
+
+public sealed record AuxiliaryOperationResult(
+    AuxiliaryWorkLog? Log,
+    string? ErrorCode,
+    string? ErrorMessage);
+
 public interface IKpiRepository
 {
     Task<Shift> GetActiveShiftAsync(CancellationToken cancellationToken = default);
@@ -15,7 +29,7 @@ public interface IKpiRepository
     Task<Employee?> RegenerateEmployeeQrTokenAsync(int employeeId, string newQrToken, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Operation>> GetOperationsAsync(CancellationToken cancellationToken = default);
     Task<Operation?> GetOperationByCodeAsync(string code, CancellationToken cancellationToken = default);
-    Task<Operation> AddOperationAsync(string code, string name, decimal normPerHour, decimal kpiWeight, bool isPacking = false, bool isFinalSale = false, CancellationToken cancellationToken = default);
+    Task<Operation> AddOperationAsync(string code, string name, decimal normPerHour, decimal kpiWeight, bool isPacking = false, bool isFinalSale = false, int? sequenceOrder = null, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Pallet>> GetPalletsAsync(CancellationToken cancellationToken = default);
     Task<Pallet?> GetPalletByQrAsync(string qrCode, CancellationToken cancellationToken = default);
     Task<Pallet> AddPalletAsync(string qrCode, int productId, decimal plannedQty, CancellationToken cancellationToken = default);
@@ -23,15 +37,19 @@ public interface IKpiRepository
     Task<Product?> UpdateProductPriceAsync(string sku, decimal newSalePrice, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ShiftBoardRow>> GetShiftAggregatesAsync(int shiftId, CancellationToken cancellationToken = default);
     Task<long> InsertScanEventAsync(int shiftId, int employeeId, int operationId, int palletId, decimal goodQty, decimal defectQty, DateTimeOffset scannedAt, int operationVersion = 1, CancellationToken cancellationToken = default);
+    Task<AtomicScanResult> RecordPalletScanAtomicAsync(int shiftId, Employee employee, Operation operation, string palletQrCode, decimal defectQty, decimal? overrideGoodQty, DateTimeOffset scannedAt, CancellationToken cancellationToken = default);
     Task<SaleEntry?> GetSaleByScanEventIdAsync(long scanEventId, CancellationToken cancellationToken = default);
     Task<SalesSummary> GetSalesSummaryAsync(int? shiftId = null, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<AuxiliaryTask>> GetAuxiliaryTasksAsync(CancellationToken cancellationToken = default);
     Task<AuxiliaryTask?> GetAuxiliaryTaskByCodeAsync(string code, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<AuxiliaryWorkLog>> GetShiftAuxiliaryLogsAsync(int shiftId, int? employeeId = null, CancellationToken cancellationToken = default);
+    Task<AuxiliaryWorkLog?> GetAuxiliaryLogByIdAsync(long logId, CancellationToken cancellationToken = default);
     Task<AuxiliaryWorkLog?> GetActiveAuxiliarySessionAsync(int shiftId, int employeeId, CancellationToken cancellationToken = default);
     Task<AuxiliaryWorkLog> StartAuxiliarySessionAsync(int shiftId, int employeeId, int taskId, DateTimeOffset startedAt, CancellationToken cancellationToken = default);
     Task<AuxiliaryWorkLog?> CompleteAuxiliarySessionAsync(long logId, DateTimeOffset endedAt, decimal durationMinutes, string status, CancellationToken cancellationToken = default);
+    Task<AuxiliaryOperationResult> CompleteAuxiliarySessionAtomicAsync(int shiftId, int employeeId, DateTimeOffset endedAt, decimal standardShiftHours, IAuxiliaryTimeBoxPolicy timeBoxPolicy, CancellationToken cancellationToken = default);
     Task<AuxiliaryWorkLog> RecordMicroTaskLogAsync(int shiftId, int employeeId, int taskId, DateTimeOffset occurredAt, decimal durationMinutes, string status, CancellationToken cancellationToken = default);
+    Task<AuxiliaryOperationResult> RecordMicroTaskAtomicAsync(int shiftId, int employeeId, AuxiliaryTask task, DateTimeOffset occurredAt, decimal standardShiftHours, IAuxiliaryTimeBoxPolicy timeBoxPolicy, CancellationToken cancellationToken = default);
     Task<AuxiliaryWorkLog?> UpdateAuxiliaryLogStatusAsync(long logId, string status, string approvedBy, CancellationToken cancellationToken = default);
 }
 
@@ -104,6 +122,18 @@ public sealed class PostgresKpiRepository : IKpiRepository
 
         await connection.ExecuteAsync(
             new CommandDefinition(closeSql, new { currentShift.Id }, transaction: transaction, cancellationToken: cancellationToken));
+
+        const string closeAuxSessionsSql = """
+            UPDATE auxiliary_work_logs
+            SET ended_at = NOW(),
+                duration_minutes = GREATEST(0.01, ROUND((EXTRACT(EPOCH FROM (NOW() - started_at)) / 60.0)::numeric, 2)),
+                status = 'pending_approval'
+            WHERE shift_id = @Id
+              AND status = 'in_progress';
+            """;
+
+        await connection.ExecuteAsync(
+            new CommandDefinition(closeAuxSessionsSql, new { currentShift.Id }, transaction: transaction, cancellationToken: cancellationToken));
 
         const string nextExistingSql = """
             SELECT
@@ -287,7 +317,12 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 is_packing AS IsPacking,
                 is_final_sale AS IsFinalSale,
                 version AS Version,
-                is_active AS IsActive
+                is_active AS IsActive,
+                CASE
+                    WHEN (rules_json->>'min_seconds_between_scans') ~ '^\d+$'
+                    THEN (rules_json->>'min_seconds_between_scans')::int
+                    ELSE NULL
+                END AS MinSecondsBetweenScans
             FROM operations
             ORDER BY sequence_order, id;
             """;
@@ -310,7 +345,12 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 is_packing AS IsPacking,
                 is_final_sale AS IsFinalSale,
                 version AS Version,
-                is_active AS IsActive
+                is_active AS IsActive,
+                CASE
+                    WHEN (rules_json->>'min_seconds_between_scans') ~ '^\d+$'
+                    THEN (rules_json->>'min_seconds_between_scans')::int
+                    ELSE NULL
+                END AS MinSecondsBetweenScans
             FROM operations
             WHERE UPPER(code) = UPPER(@Code)
             LIMIT 1;
@@ -328,6 +368,7 @@ public sealed class PostgresKpiRepository : IKpiRepository
         decimal kpiWeight,
         bool isPacking = false,
         bool isFinalSale = false,
+        int? sequenceOrder = null,
         CancellationToken cancellationToken = default)
     {
         const string sql = """
@@ -335,7 +376,7 @@ public sealed class PostgresKpiRepository : IKpiRepository
             VALUES (
                 UPPER(@Code),
                 @Name,
-                (SELECT COALESCE(MAX(sequence_order), 0) + 1 FROM operations),
+                COALESCE(@SequenceOrder, (SELECT COALESCE(MAX(sequence_order), 0) + 10 FROM operations)),
                 @NormPerHour,
                 @KpiWeight,
                 @IsPacking,
@@ -351,7 +392,12 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 is_packing AS IsPacking,
                 is_final_sale AS IsFinalSale,
                 version AS Version,
-                is_active AS IsActive;
+                is_active AS IsActive,
+                CASE
+                    WHEN (rules_json->>'min_seconds_between_scans') ~ '^\d+$'
+                    THEN (rules_json->>'min_seconds_between_scans')::int
+                    ELSE NULL
+                END AS MinSecondsBetweenScans;
             """;
 
         await using var connection = await OpenConnectionAsync(cancellationToken);
@@ -361,6 +407,7 @@ public sealed class PostgresKpiRepository : IKpiRepository
             {
                 Code = code.Trim(),
                 Name = name.Trim(),
+                SequenceOrder = sequenceOrder,
                 NormPerHour = normPerHour,
                 KpiWeight = kpiWeight,
                 IsPacking = isPacking,
@@ -377,7 +424,9 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 qr_code AS QrCode,
                 product_id AS ProductId,
                 planned_qty AS PlannedQty,
-                status AS Status
+                status AS Status,
+                last_completed_order AS LastCompletedOrder,
+                available_qty AS AvailableQty
             FROM pallets
             ORDER BY id;
             """;
@@ -395,7 +444,9 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 qr_code AS QrCode,
                 product_id AS ProductId,
                 planned_qty AS PlannedQty,
-                status AS Status
+                status AS Status,
+                last_completed_order AS LastCompletedOrder,
+                available_qty AS AvailableQty
             FROM pallets
             WHERE UPPER(qr_code) = UPPER(@QrCode)
             LIMIT 1;
@@ -418,14 +469,16 @@ public sealed class PostgresKpiRepository : IKpiRepository
         }
 
         const string sql = """
-            INSERT INTO pallets (qr_code, product_id, planned_qty)
-            VALUES (UPPER(@QrCode), @ProductId, @PlannedQty)
+            INSERT INTO pallets (qr_code, product_id, planned_qty, available_qty)
+            VALUES (UPPER(@QrCode), @ProductId, @PlannedQty, @PlannedQty)
             RETURNING
                 id AS Id,
                 qr_code AS QrCode,
                 product_id AS ProductId,
                 planned_qty AS PlannedQty,
-                status AS Status;
+                status AS Status,
+                last_completed_order AS LastCompletedOrder,
+                available_qty AS AvailableQty;
             """;
 
         await using var connection = await OpenConnectionAsync(cancellationToken);
@@ -490,7 +543,7 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 operation_id AS OperationId,
                 COALESCE(SUM(good_qty), 0)::numeric AS GoodQty,
                 COALESCE(SUM(defect_qty), 0)::numeric AS DefectQty,
-                COUNT(*)::int AS PalletsCount,
+                COUNT(*) FILTER (WHERE event_type = 'scan')::int AS PalletsCount,
                 MAX(scanned_at) AS LastScanAt
             FROM scan_events
             WHERE shift_id = @ShiftId
@@ -535,6 +588,264 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 ScannedAt = scannedAt.UtcDateTime
             },
             cancellationToken: cancellationToken));
+    }
+
+    public async Task<AtomicScanResult> RecordPalletScanAtomicAsync(
+        int shiftId,
+        Employee employee,
+        Operation operation,
+        string palletQrCode,
+        decimal defectQty,
+        decimal? overrideGoodQty,
+        DateTimeOffset scannedAt,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        const string activeAuxSql = """
+            SELECT id
+            FROM auxiliary_work_logs
+            WHERE shift_id = @ShiftId
+              AND employee_id = @EmployeeId
+              AND status = 'in_progress'
+            LIMIT 1;
+            """;
+
+        var activeAuxId = await connection.ExecuteScalarAsync<long?>(new CommandDefinition(
+            activeAuxSql,
+            new { ShiftId = shiftId, EmployeeId = employee.Id },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        if (activeAuxId.HasValue)
+        {
+            return new AtomicScanResult(
+                false,
+                "ACTIVE_AUX_SESSION",
+                "Завершіть активну допоміжну задачу перед скануванням палет.",
+                0,
+                0m,
+                0m,
+                null);
+        }
+
+        const string lockPalletSql = """
+            SELECT
+                id AS Id,
+                qr_code AS QrCode,
+                product_id AS ProductId,
+                planned_qty AS PlannedQty,
+                status AS Status,
+                last_completed_order AS LastCompletedOrder,
+                available_qty AS AvailableQty
+            FROM pallets
+            WHERE UPPER(qr_code) = UPPER(@QrCode)
+            FOR UPDATE;
+            """;
+
+        var pallet = await connection.QuerySingleOrDefaultAsync<Pallet>(new CommandDefinition(
+            lockPalletSql,
+            new { QrCode = palletQrCode.Trim() },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        if (pallet is null)
+        {
+            return new AtomicScanResult(
+                false,
+                "NOT_FOUND",
+                $"Палету {palletQrCode} не знайдено.",
+                0,
+                0m,
+                0m,
+                null);
+        }
+
+        const string duplicateSql = """
+            SELECT 1
+            FROM scan_events
+            WHERE pallet_id = @PalletId
+              AND operation_id = @OperationId
+              AND event_type = 'scan'
+            LIMIT 1;
+            """;
+
+        var duplicateExists = await connection.ExecuteScalarAsync<int?>(new CommandDefinition(
+            duplicateSql,
+            new { PalletId = pallet.Id, OperationId = operation.Id },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        if (duplicateExists.HasValue)
+        {
+            return new AtomicScanResult(
+                false,
+                "DUPLICATE_SCAN",
+                $"Палета {pallet.QrCode} вже була проведена по операції {operation.Code}.",
+                0,
+                0m,
+                0m,
+                null);
+        }
+
+        if (string.Equals(pallet.Status, "sold", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(pallet.Status, "scrapped", StringComparison.OrdinalIgnoreCase))
+        {
+            return new AtomicScanResult(
+                false,
+                "PALLET_CLOSED",
+                $"Палета {pallet.QrCode} закрита (статус '{pallet.Status}'). Подальші операції заборонені.",
+                0,
+                0m,
+                0m,
+                null);
+        }
+
+        const string nextOperationSql = """
+            SELECT
+                id AS Id,
+                code AS Code,
+                name AS Name,
+                sequence_order AS SequenceOrder,
+                norm_per_hour AS NormPerHour,
+                kpi_weight AS KpiWeight,
+                is_packing AS IsPacking,
+                is_final_sale AS IsFinalSale,
+                version AS Version,
+                is_active AS IsActive,
+                CASE
+                    WHEN (rules_json->>'min_seconds_between_scans') ~ '^\d+$'
+                    THEN (rules_json->>'min_seconds_between_scans')::int
+                    ELSE NULL
+                END AS MinSecondsBetweenScans
+            FROM operations
+            WHERE is_active = TRUE
+              AND sequence_order > @LastCompletedOrder
+            ORDER BY sequence_order ASC, id ASC
+            LIMIT 1;
+            """;
+
+        var nextOperation = await connection.QuerySingleOrDefaultAsync<Operation>(new CommandDefinition(
+            nextOperationSql,
+            new { pallet.LastCompletedOrder },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        if (nextOperation is null || nextOperation.Id != operation.Id)
+        {
+            var expectedMessage = nextOperation is null
+                ? $"Для палети {pallet.QrCode} більше немає доступних етапів маршруту."
+                : $"Порушення техмаршруту для палети {pallet.QrCode}: очікується операція {nextOperation.Code} ({nextOperation.Name}), а не {operation.Code}.";
+            return new AtomicScanResult(false, "ROUTE_VIOLATION", expectedMessage, 0, 0m, 0m, null);
+        }
+
+        if (operation.IsFinalSale && !string.Equals(pallet.Status, "packed", StringComparison.OrdinalIgnoreCase))
+        {
+            return new AtomicScanResult(
+                false,
+                "NOT_PACKED",
+                $"Палета {pallet.QrCode} має статус '{pallet.Status}'. Для ПРОДАНО потрібен статус 'packed'.",
+                0,
+                0m,
+                0m,
+                null);
+        }
+
+        var availableQty = pallet.EffectiveAvailableQty;
+        if (defectQty < 0m || defectQty > availableQty)
+        {
+            return new AtomicScanResult(
+                false,
+                "INVALID_QTY",
+                $"Кількість браку ({defectQty}) перевищує доступний залишок палети ({availableQty}).",
+                0,
+                0m,
+                0m,
+                null);
+        }
+
+        var goodQty = overrideGoodQty ?? (availableQty - defectQty);
+        if (goodQty < 0m || goodQty + defectQty > availableQty)
+        {
+            return new AtomicScanResult(
+                false,
+                "INVALID_QTY",
+                $"Сума придатних ({goodQty}) та браку ({defectQty}) перевищує доступний залишок палети ({availableQty}).",
+                0,
+                0m,
+                0m,
+                null);
+        }
+
+        const string insertSql = """
+            INSERT INTO scan_events (shift_id, employee_id, operation_id, pallet_id, operation_version, good_qty, defect_qty, event_type, scanned_at)
+            VALUES (@ShiftId, @EmployeeId, @OperationId, @PalletId, @OperationVersion, @GoodQty, @DefectQty, 'scan', @ScannedAt)
+            RETURNING id;
+            """;
+
+        long scanEventId;
+        try
+        {
+            scanEventId = await connection.ExecuteScalarAsync<long>(new CommandDefinition(
+                insertSql,
+                new
+                {
+                    ShiftId = shiftId,
+                    EmployeeId = employee.Id,
+                    OperationId = operation.Id,
+                    PalletId = pallet.Id,
+                    OperationVersion = operation.Version,
+                    GoodQty = goodQty,
+                    DefectQty = defectQty,
+                    ScannedAt = scannedAt.UtcDateTime
+                },
+                transaction: transaction,
+                cancellationToken: cancellationToken));
+        }
+        catch (PostgresException postgresException) when (postgresException.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return new AtomicScanResult(
+                false,
+                "DUPLICATE_SCAN",
+                $"Палета {pallet.QrCode} вже була проведена по операції {operation.Code}.",
+                0,
+                0m,
+                0m,
+                null);
+        }
+
+        SaleEntry? sale = null;
+        if (operation.IsFinalSale && goodQty > 0m)
+        {
+            const string saleSql = """
+                SELECT
+                    id AS Id,
+                    scan_event_id AS ScanEventId,
+                    pallet_id AS PalletId,
+                    product_id AS ProductId,
+                    shift_id AS ShiftId,
+                    sold_qty AS SoldQty,
+                    unit_cost AS UnitCost,
+                    unit_price AS UnitPrice,
+                    revenue AS Revenue,
+                    profit AS Profit,
+                    sold_at AS SoldAt
+                FROM sales_ledger
+                WHERE scan_event_id = @ScanEventId
+                LIMIT 1;
+                """;
+
+            sale = await connection.QuerySingleOrDefaultAsync<SaleEntry>(new CommandDefinition(
+                saleSql,
+                new { ScanEventId = scanEventId },
+                transaction: transaction,
+                cancellationToken: cancellationToken));
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return new AtomicScanResult(true, null, null, scanEventId, goodQty, defectQty, sale);
     }
 
     public async Task<SaleEntry?> GetSaleByScanEventIdAsync(long scanEventId, CancellationToken cancellationToken = default)
@@ -648,6 +959,29 @@ public sealed class PostgresKpiRepository : IKpiRepository
         return rows.AsList();
     }
 
+    public async Task<AuxiliaryWorkLog?> GetAuxiliaryLogByIdAsync(long logId, CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT
+                id AS Id,
+                shift_id AS ShiftId,
+                employee_id AS EmployeeId,
+                task_id AS TaskId,
+                started_at AS StartedAt,
+                ended_at AS EndedAt,
+                duration_minutes AS DurationMinutes,
+                status AS Status,
+                approved_by AS ApprovedBy
+            FROM auxiliary_work_logs
+            WHERE id = @LogId
+            LIMIT 1;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleOrDefaultAsync<AuxiliaryWorkLog>(
+            new CommandDefinition(sql, new { LogId = logId }, cancellationToken: cancellationToken));
+    }
+
     public async Task<AuxiliaryWorkLog?> GetActiveAuxiliarySessionAsync(
         int shiftId,
         int employeeId,
@@ -751,6 +1085,138 @@ public sealed class PostgresKpiRepository : IKpiRepository
             cancellationToken: cancellationToken));
     }
 
+    public async Task<AuxiliaryOperationResult> CompleteAuxiliarySessionAtomicAsync(
+        int shiftId,
+        int employeeId,
+        DateTimeOffset endedAt,
+        decimal standardShiftHours,
+        IAuxiliaryTimeBoxPolicy timeBoxPolicy,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        await connection.ExecuteScalarAsync<int>(new CommandDefinition(
+            "SELECT id FROM employees WHERE id = @EmployeeId FOR UPDATE;",
+            new { EmployeeId = employeeId },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        const string activeSql = """
+            SELECT
+                id AS Id,
+                shift_id AS ShiftId,
+                employee_id AS EmployeeId,
+                task_id AS TaskId,
+                started_at AS StartedAt,
+                ended_at AS EndedAt,
+                duration_minutes AS DurationMinutes,
+                status AS Status,
+                approved_by AS ApprovedBy
+            FROM auxiliary_work_logs
+            WHERE shift_id = @ShiftId
+              AND employee_id = @EmployeeId
+              AND status = 'in_progress'
+            ORDER BY started_at DESC
+            LIMIT 1
+            FOR UPDATE;
+            """;
+
+        var activeSession = await connection.QuerySingleOrDefaultAsync<AuxiliaryWorkLog>(new CommandDefinition(
+            activeSql,
+            new { ShiftId = shiftId, EmployeeId = employeeId },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        if (activeSession is null)
+        {
+            return new AuxiliaryOperationResult(null, "NO_ACTIVE_SESSION", "У працівника немає активної сесії.");
+        }
+
+        const string taskSql = """
+            SELECT
+                id AS Id,
+                code AS Code,
+                name AS Name,
+                is_micro_task AS IsMicroTask,
+                fixed_minutes AS FixedMinutes,
+                requires_approval AS RequiresApproval,
+                is_active AS IsActive
+            FROM auxiliary_task_catalog
+            WHERE id = @TaskId
+            LIMIT 1;
+            """;
+
+        var task = await connection.QuerySingleAsync<AuxiliaryTask>(new CommandDefinition(
+            taskSql,
+            new { activeSession.TaskId },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        const string usedMinutesSql = """
+            SELECT COALESCE(SUM(duration_minutes), 0)::numeric
+            FROM auxiliary_work_logs
+            WHERE shift_id = @ShiftId
+              AND employee_id = @EmployeeId
+              AND id <> @ExcludeId
+              AND status NOT IN ('rejected', 'in_progress');
+            """;
+
+        var existingMinutes = await connection.ExecuteScalarAsync<decimal>(new CommandDefinition(
+            usedMinutesSql,
+            new { ShiftId = shiftId, EmployeeId = employeeId, ExcludeId = activeSession.Id },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        var durationMinutes = Math.Max(0.01m, Math.Round((decimal)(endedAt - activeSession.StartedAt).TotalMinutes, 2));
+        var status = EarnedHoursCalculator.DetermineAuxiliaryStatus(
+            task,
+            existingMinutes,
+            durationMinutes,
+            standardShiftHours,
+            timeBoxPolicy);
+
+        const string updateSql = """
+            UPDATE auxiliary_work_logs
+            SET ended_at = @EndedAt,
+                duration_minutes = @DurationMinutes,
+                status = @Status
+            WHERE id = @LogId
+              AND status = 'in_progress'
+            RETURNING
+                id AS Id,
+                shift_id AS ShiftId,
+                employee_id AS EmployeeId,
+                task_id AS TaskId,
+                started_at AS StartedAt,
+                ended_at AS EndedAt,
+                duration_minutes AS DurationMinutes,
+                status AS Status,
+                approved_by AS ApprovedBy;
+            """;
+
+        var completed = await connection.QuerySingleOrDefaultAsync<AuxiliaryWorkLog>(new CommandDefinition(
+            updateSql,
+            new
+            {
+                LogId = activeSession.Id,
+                EndedAt = endedAt.UtcDateTime,
+                DurationMinutes = durationMinutes,
+                Status = status
+            },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        if (completed is null)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return new AuxiliaryOperationResult(null, "ALREADY_COMPLETED", "Активну сесію вже було завершено.");
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return new AuxiliaryOperationResult(completed, null, null);
+    }
+
     public async Task<AuxiliaryWorkLog> RecordMicroTaskLogAsync(
         int shiftId,
         int employeeId,
@@ -790,6 +1256,101 @@ public sealed class PostgresKpiRepository : IKpiRepository
             cancellationToken: cancellationToken));
     }
 
+    public async Task<AuxiliaryOperationResult> RecordMicroTaskAtomicAsync(
+        int shiftId,
+        int employeeId,
+        AuxiliaryTask task,
+        DateTimeOffset occurredAt,
+        decimal standardShiftHours,
+        IAuxiliaryTimeBoxPolicy timeBoxPolicy,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        await connection.ExecuteScalarAsync<int>(new CommandDefinition(
+            "SELECT id FROM employees WHERE id = @EmployeeId FOR UPDATE;",
+            new { EmployeeId = employeeId },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        const string activeSql = """
+            SELECT id
+            FROM auxiliary_work_logs
+            WHERE shift_id = @ShiftId
+              AND employee_id = @EmployeeId
+              AND status = 'in_progress'
+            LIMIT 1;
+            """;
+
+        var activeId = await connection.ExecuteScalarAsync<long?>(new CommandDefinition(
+            activeSql,
+            new { ShiftId = shiftId, EmployeeId = employeeId },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        if (activeId.HasValue)
+        {
+            return new AuxiliaryOperationResult(
+                null,
+                "ACTIVE_AUX_SESSION",
+                "Завершіть активну допоміжну сесію перед фіксацією мікрозадачі.");
+        }
+
+        const string usedMinutesSql = """
+            SELECT COALESCE(SUM(duration_minutes), 0)::numeric
+            FROM auxiliary_work_logs
+            WHERE shift_id = @ShiftId
+              AND employee_id = @EmployeeId
+              AND status NOT IN ('rejected', 'in_progress');
+            """;
+
+        var existingMinutes = await connection.ExecuteScalarAsync<decimal>(new CommandDefinition(
+            usedMinutesSql,
+            new { ShiftId = shiftId, EmployeeId = employeeId },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        var status = EarnedHoursCalculator.DetermineAuxiliaryStatus(
+            task,
+            existingMinutes,
+            task.FixedMinutes,
+            standardShiftHours,
+            timeBoxPolicy);
+
+        const string insertSql = """
+            INSERT INTO auxiliary_work_logs (shift_id, employee_id, task_id, started_at, ended_at, duration_minutes, status)
+            VALUES (@ShiftId, @EmployeeId, @TaskId, @OccurredAt, @OccurredAt, @DurationMinutes, @Status)
+            RETURNING
+                id AS Id,
+                shift_id AS ShiftId,
+                employee_id AS EmployeeId,
+                task_id AS TaskId,
+                started_at AS StartedAt,
+                ended_at AS EndedAt,
+                duration_minutes AS DurationMinutes,
+                status AS Status,
+                approved_by AS ApprovedBy;
+            """;
+
+        var log = await connection.QuerySingleAsync<AuxiliaryWorkLog>(new CommandDefinition(
+            insertSql,
+            new
+            {
+                ShiftId = shiftId,
+                EmployeeId = employeeId,
+                TaskId = task.Id,
+                OccurredAt = occurredAt.UtcDateTime,
+                DurationMinutes = task.FixedMinutes,
+                Status = status
+            },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        await transaction.CommitAsync(cancellationToken);
+        return new AuxiliaryOperationResult(log, null, null);
+    }
+
     public async Task<AuxiliaryWorkLog?> UpdateAuxiliaryLogStatusAsync(
         long logId,
         string status,
@@ -801,6 +1362,7 @@ public sealed class PostgresKpiRepository : IKpiRepository
             SET status = @Status,
                 approved_by = @ApprovedBy
             WHERE id = @LogId
+              AND status = 'pending_approval'
             RETURNING
                 id AS Id,
                 shift_id AS ShiftId,

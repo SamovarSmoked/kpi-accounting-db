@@ -7,6 +7,7 @@ public interface IShiftBoardCache
 {
     int ActiveShiftId { get; }
     OperationStats ApplyScan(int shiftId, int employeeId, int operationId, decimal goodQty, decimal defectQty, DateTimeOffset scannedAt);
+    OperationStats? TryApplyScan(int shiftId, int employeeId, int operationId, decimal goodQty, decimal defectQty, DateTimeOffset scannedAt);
     IReadOnlyDictionary<int, OperationStats> GetEmployeeStats(int employeeId);
     IReadOnlyDictionary<int, IReadOnlyDictionary<int, OperationStats>> GetBoardSnapshot();
     void ResetForShift(int newShiftId);
@@ -15,7 +16,7 @@ public interface IShiftBoardCache
 
 public sealed class ShiftBoardCache : IShiftBoardCache
 {
-    private readonly object _lifecycleLock = new();
+    private readonly ReaderWriterLockSlim _lifecycleLock = new();
     private volatile int _activeShiftId;
     private ConcurrentDictionary<int, ConcurrentDictionary<int, OperationStats>> _board = new();
 
@@ -39,11 +40,18 @@ public sealed class ShiftBoardCache : IShiftBoardCache
         decimal defectQty,
         DateTimeOffset scannedAt)
     {
-        if (shiftId != _activeShiftId)
-        {
-            throw new InvalidOperationException($"Shift {shiftId} is not active. Current shift is {_activeShiftId}.");
-        }
+        var updated = TryApplyScan(shiftId, employeeId, operationId, goodQty, defectQty, scannedAt);
+        return updated ?? throw new InvalidOperationException($"Shift {shiftId} is not active. Current shift is {_activeShiftId}.");
+    }
 
+    public OperationStats? TryApplyScan(
+        int shiftId,
+        int employeeId,
+        int operationId,
+        decimal goodQty,
+        decimal defectQty,
+        DateTimeOffset scannedAt)
+    {
         if (employeeId <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(employeeId));
@@ -64,45 +72,71 @@ public sealed class ShiftBoardCache : IShiftBoardCache
             throw new ArgumentOutOfRangeException(nameof(defectQty));
         }
 
-        var currentBoard = _board;
-        var employeeOperations = currentBoard.GetOrAdd(
-            employeeId,
-            static _ => new ConcurrentDictionary<int, OperationStats>());
+        _lifecycleLock.EnterReadLock();
+        try
+        {
+            if (shiftId != _activeShiftId)
+            {
+                return null;
+            }
 
-        return employeeOperations.AddOrUpdate(
-            operationId,
-            _ => new OperationStats(goodQty, defectQty, 1, scannedAt),
-            (_, existing) => new OperationStats(
-                existing.GoodQty + goodQty,
-                existing.DefectQty + defectQty,
-                existing.PalletsCount + 1,
-                scannedAt > existing.LastScanAt ? scannedAt : existing.LastScanAt));
+            var employeeOperations = _board.GetOrAdd(
+                employeeId,
+                static _ => new ConcurrentDictionary<int, OperationStats>());
+
+            return employeeOperations.AddOrUpdate(
+                operationId,
+                _ => new OperationStats(goodQty, defectQty, 1, scannedAt),
+                (_, existing) => new OperationStats(
+                    existing.GoodQty + goodQty,
+                    existing.DefectQty + defectQty,
+                    existing.PalletsCount + 1,
+                    scannedAt > existing.LastScanAt ? scannedAt : existing.LastScanAt));
+        }
+        finally
+        {
+            _lifecycleLock.ExitReadLock();
+        }
     }
 
     public IReadOnlyDictionary<int, OperationStats> GetEmployeeStats(int employeeId)
     {
-        var currentBoard = _board;
-        if (!currentBoard.TryGetValue(employeeId, out var operations))
+        _lifecycleLock.EnterReadLock();
+        try
         {
-            return new Dictionary<int, OperationStats>();
-        }
+            if (!_board.TryGetValue(employeeId, out var operations))
+            {
+                return new Dictionary<int, OperationStats>();
+            }
 
-        return operations.ToDictionary(pair => pair.Key, pair => pair.Value);
+            return operations.ToDictionary(pair => pair.Key, pair => pair.Value);
+        }
+        finally
+        {
+            _lifecycleLock.ExitReadLock();
+        }
     }
 
     public IReadOnlyDictionary<int, IReadOnlyDictionary<int, OperationStats>> GetBoardSnapshot()
     {
-        var currentBoard = _board;
-        var snapshot = new Dictionary<int, IReadOnlyDictionary<int, OperationStats>>();
-
-        foreach (var employeeEntry in currentBoard)
+        _lifecycleLock.EnterReadLock();
+        try
         {
-            snapshot[employeeEntry.Key] = employeeEntry.Value.ToDictionary(
-                pair => pair.Key,
-                pair => pair.Value);
-        }
+            var snapshot = new Dictionary<int, IReadOnlyDictionary<int, OperationStats>>();
 
-        return snapshot;
+            foreach (var employeeEntry in _board)
+            {
+                snapshot[employeeEntry.Key] = employeeEntry.Value.ToDictionary(
+                    pair => pair.Key,
+                    pair => pair.Value);
+            }
+
+            return snapshot;
+        }
+        finally
+        {
+            _lifecycleLock.ExitReadLock();
+        }
     }
 
     public void ResetForShift(int newShiftId)
@@ -112,10 +146,15 @@ public sealed class ShiftBoardCache : IShiftBoardCache
             throw new ArgumentOutOfRangeException(nameof(newShiftId));
         }
 
-        lock (_lifecycleLock)
+        _lifecycleLock.EnterWriteLock();
+        try
         {
             _board = new ConcurrentDictionary<int, ConcurrentDictionary<int, OperationStats>>();
             _activeShiftId = newShiftId;
+        }
+        finally
+        {
+            _lifecycleLock.ExitWriteLock();
         }
     }
 
@@ -143,10 +182,15 @@ public sealed class ShiftBoardCache : IShiftBoardCache
                 row.LastScanAt);
         }
 
-        lock (_lifecycleLock)
+        _lifecycleLock.EnterWriteLock();
+        try
         {
             _board = nextBoard;
             _activeShiftId = shiftId;
+        }
+        finally
+        {
+            _lifecycleLock.ExitWriteLock();
         }
     }
 }

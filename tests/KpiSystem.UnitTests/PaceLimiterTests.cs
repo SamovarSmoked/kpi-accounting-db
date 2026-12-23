@@ -94,4 +94,42 @@ public sealed class PaceLimiterTests
         Assert.Equal(1, results.Count(result => result.IsAllowed));
         Assert.Equal(19, results.Count(result => !result.IsAllowed && result.RejectionCode == "PACE_TOO_FAST"));
     }
+
+    [Fact]
+    public void TryAcquire_RespectsMinimumIntervalOverride_AndIgnoredWhenBaseIsZero()
+    {
+        var activeLimiter = new SlidingWindowPaceLimiter(new PaceLimiterOptions(
+            TimeSpan.FromSeconds(2),
+            10,
+            TimeSpan.FromMinutes(1)));
+        var start = new DateTimeOffset(2026, 12, 23, 10, 0, 0, TimeSpan.Zero);
+
+        Assert.True(activeLimiter.TryAcquire("EMP-101", start, TimeSpan.FromSeconds(15)).IsAllowed);
+        var tooFast = activeLimiter.TryAcquire("EMP-101", start.AddSeconds(10), TimeSpan.FromSeconds(15));
+        Assert.False(tooFast.IsAllowed);
+        Assert.Equal("PACE_TOO_FAST", tooFast.RejectionCode);
+        Assert.True(activeLimiter.TryAcquire("EMP-101", start.AddSeconds(15), TimeSpan.FromSeconds(15)).IsAllowed);
+
+        var disabledLimiter = new SlidingWindowPaceLimiter(new PaceLimiterOptions(
+            TimeSpan.Zero,
+            100,
+            TimeSpan.FromMinutes(1)));
+        Assert.True(disabledLimiter.TryAcquire("EMP-101", start, TimeSpan.FromSeconds(15)).IsAllowed);
+        Assert.True(disabledLimiter.TryAcquire("EMP-101", start, TimeSpan.FromSeconds(15)).IsAllowed);
+    }
+
+    [Fact]
+    public void ReleaseAttempt_AllowsImmediateRetryAfterFailedScan()
+    {
+        var limiter = new SlidingWindowPaceLimiter(new PaceLimiterOptions(
+            TimeSpan.FromSeconds(5),
+            10,
+            TimeSpan.FromMinutes(1)));
+        var start = new DateTimeOffset(2026, 12, 23, 10, 0, 0, TimeSpan.Zero);
+
+        Assert.True(limiter.TryAcquire("EMP-101", start).IsAllowed);
+        limiter.ReleaseAttempt("EMP-101", start);
+
+        Assert.True(limiter.TryAcquire("EMP-101", start.AddSeconds(0.2)).IsAllowed);
+    }
 }

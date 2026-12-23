@@ -33,8 +33,25 @@ public sealed class ScanIngestionService
     {
         ArgumentNullException.ThrowIfNull(command);
 
+        var employee = await _engineService.ResolveEmployeeAsync(command.BadgeCode, cancellationToken);
+        if (employee is null || !employee.IsActive)
+        {
+            return new ScanOutcome(
+                false,
+                "NOT_FOUND",
+                $"Робітника {command.BadgeCode} не знайдено або він неактивний.",
+                null,
+                null,
+                null);
+        }
+
+        var operation = await _engineService.ResolveOperationAsync(command.OperationCode, cancellationToken);
+        TimeSpan? operationMinInterval = operation?.MinSecondsBetweenScans is > 0
+            ? TimeSpan.FromSeconds(operation.MinSecondsBetweenScans.Value)
+            : null;
+
         var timestampUtc = command.OccurredAtUtc ?? _timeProvider.GetUtcNow();
-        var paceResult = _paceLimiter.TryAcquire(command.BadgeCode, timestampUtc);
+        var paceResult = _paceLimiter.TryAcquire(employee.BadgeCode, timestampUtc, operationMinInterval);
         if (!paceResult.IsAllowed)
         {
             return new ScanOutcome(
@@ -46,12 +63,19 @@ public sealed class ScanIngestionService
                 null);
         }
 
-        return await _engineService.RecordPalletScanAsync(
-            command.BadgeCode,
+        var outcome = await _engineService.RecordPalletScanAsync(
+            employee.BadgeCode,
             command.OperationCode,
             command.PalletQrCode,
             command.DefectQty,
             command.OverrideGoodQty,
             cancellationToken);
+
+        if (!outcome.Success)
+        {
+            _paceLimiter.ReleaseAttempt(employee.BadgeCode, timestampUtc);
+        }
+
+        return outcome;
     }
 }

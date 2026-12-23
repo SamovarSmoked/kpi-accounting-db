@@ -50,7 +50,8 @@ public sealed record PaceCheckResult(
 
 public interface IPaceLimiter
 {
-    PaceCheckResult TryAcquire(string badgeCode, DateTimeOffset timestampUtc);
+    PaceCheckResult TryAcquire(string badgeCode, DateTimeOffset timestampUtc, TimeSpan? minimumIntervalOverride = null);
+    void ReleaseAttempt(string badgeCode, DateTimeOffset timestampUtc);
     void Reset();
     void ResetEmployee(string badgeCode);
 }
@@ -65,14 +66,27 @@ public sealed class SlidingWindowPaceLimiter : IPaceLimiter
         _options = options ?? PaceLimiterOptions.Default;
     }
 
-    public PaceCheckResult TryAcquire(string badgeCode, DateTimeOffset timestampUtc)
+    public PaceCheckResult TryAcquire(string badgeCode, DateTimeOffset timestampUtc, TimeSpan? minimumIntervalOverride = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(badgeCode);
 
         var normalizedBadge = badgeCode.Trim();
         var window = _windows.GetOrAdd(normalizedBadge, static _ => new EmployeeScanWindow());
 
-        return window.TryAcquire(normalizedBadge, timestampUtc, _options);
+        return window.TryAcquire(normalizedBadge, timestampUtc, _options, minimumIntervalOverride);
+    }
+
+    public void ReleaseAttempt(string badgeCode, DateTimeOffset timestampUtc)
+    {
+        if (string.IsNullOrWhiteSpace(badgeCode))
+        {
+            return;
+        }
+
+        if (_windows.TryGetValue(badgeCode.Trim(), out var window))
+        {
+            window.ReleaseAttempt(timestampUtc);
+        }
     }
 
     public void Reset()
@@ -93,19 +107,31 @@ public sealed class SlidingWindowPaceLimiter : IPaceLimiter
     private sealed class EmployeeScanWindow
     {
         private readonly object _syncRoot = new();
-        private readonly Queue<DateTimeOffset> _acceptedTimestamps = new();
+        private readonly List<DateTimeOffset> _acceptedTimestamps = new();
         private DateTimeOffset? _lastAcceptedAt;
 
-        public PaceCheckResult TryAcquire(string badgeCode, DateTimeOffset timestampUtc, PaceLimiterOptions options)
+        public PaceCheckResult TryAcquire(
+            string badgeCode,
+            DateTimeOffset timestampUtc,
+            PaceLimiterOptions options,
+            TimeSpan? minimumIntervalOverride)
         {
             lock (_syncRoot)
             {
+                var effectiveMinInterval = options.MinimumIntervalBetweenScans;
+                if (minimumIntervalOverride.HasValue &&
+                    options.MinimumIntervalBetweenScans > TimeSpan.Zero &&
+                    minimumIntervalOverride.Value > effectiveMinInterval)
+                {
+                    effectiveMinInterval = minimumIntervalOverride.Value;
+                }
+
                 if (_lastAcceptedAt.HasValue)
                 {
                     var elapsedSinceLast = timestampUtc - _lastAcceptedAt.Value;
-                    if (elapsedSinceLast < options.MinimumIntervalBetweenScans)
+                    if (elapsedSinceLast < effectiveMinInterval)
                     {
-                        var retryAfter = options.MinimumIntervalBetweenScans - elapsedSinceLast;
+                        var retryAfter = effectiveMinInterval - elapsedSinceLast;
                         if (retryAfter < TimeSpan.Zero)
                         {
                             retryAfter = TimeSpan.Zero;
@@ -119,15 +145,15 @@ public sealed class SlidingWindowPaceLimiter : IPaceLimiter
                     }
                 }
 
-                while (_acceptedTimestamps.TryPeek(out var oldest) &&
-                       timestampUtc - oldest >= options.WindowDuration)
+                while (_acceptedTimestamps.Count > 0 &&
+                       timestampUtc - _acceptedTimestamps[0] >= options.WindowDuration)
                 {
-                    _acceptedTimestamps.Dequeue();
+                    _acceptedTimestamps.RemoveAt(0);
                 }
 
                 if (_acceptedTimestamps.Count >= options.MaxScansPerWindow)
                 {
-                    var oldestInWindow = _acceptedTimestamps.Peek();
+                    var oldestInWindow = _acceptedTimestamps[0];
                     var retryAfter = (oldestInWindow + options.WindowDuration) - timestampUtc;
                     if (retryAfter < TimeSpan.Zero)
                     {
@@ -141,9 +167,24 @@ public sealed class SlidingWindowPaceLimiter : IPaceLimiter
                         retryAfter);
                 }
 
-                _acceptedTimestamps.Enqueue(timestampUtc);
+                _acceptedTimestamps.Add(timestampUtc);
                 _lastAcceptedAt = timestampUtc;
                 return PaceCheckResult.Allowed;
+            }
+        }
+
+        public void ReleaseAttempt(DateTimeOffset timestampUtc)
+        {
+            lock (_syncRoot)
+            {
+                var index = _acceptedTimestamps.LastIndexOf(timestampUtc);
+                if (index < 0)
+                {
+                    return;
+                }
+
+                _acceptedTimestamps.RemoveAt(index);
+                _lastAcceptedAt = _acceptedTimestamps.Count > 0 ? _acceptedTimestamps[^1] : null;
             }
         }
     }

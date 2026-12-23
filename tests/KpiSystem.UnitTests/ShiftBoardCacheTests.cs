@@ -90,4 +90,42 @@ public sealed class ShiftBoardCacheTests
         Assert.Equal(threadCount * scansPerThread * defectPerScan, stats.DefectQty);
         Assert.Equal(threadCount * scansPerThread, stats.PalletsCount);
     }
+
+    [Fact]
+    public void TryApplyScan_ReturnsNull_WhenShiftIsNotActive()
+    {
+        var cache = new ShiftBoardCache(1);
+
+        var result = cache.TryApplyScan(2, employeeId: 1, operationId: 1, goodQty: 10m, defectQty: 0m, DateTimeOffset.UtcNow);
+
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public async Task TryApplyScan_And_ResetForShift_AreThreadSafeUnderConcurrentSwitch()
+    {
+        var cache = new ShiftBoardCache(1);
+        var now = DateTimeOffset.UtcNow;
+
+        var scanTask = Task.Run(() =>
+        {
+            for (var index = 0; index < 2000; index++)
+            {
+                cache.TryApplyScan(1, 1, 1, 1m, 0m, now.AddMilliseconds(index));
+            }
+        });
+
+        var switchTask = Task.Run(() =>
+        {
+            for (var shiftId = 2; shiftId <= 50; shiftId++)
+            {
+                cache.ResetForShift(shiftId);
+            }
+        });
+
+        await Task.WhenAll(scanTask, switchTask);
+
+        Assert.Equal(50, cache.ActiveShiftId);
+        Assert.Empty(cache.GetBoardSnapshot());
+    }
 }
