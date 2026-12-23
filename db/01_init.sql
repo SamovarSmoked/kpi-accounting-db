@@ -17,6 +17,10 @@ CREATE TABLE shifts (
     is_active   BOOLEAN     NOT NULL DEFAULT FALSE
 );
 
+CREATE UNIQUE INDEX uq_shifts_single_active
+    ON shifts (is_active)
+    WHERE is_active = TRUE;
+
 CREATE TABLE employees (
     id               SERIAL PRIMARY KEY,
     full_name        TEXT         NOT NULL,
@@ -32,9 +36,9 @@ CREATE TABLE operations (
     id             SERIAL PRIMARY KEY,
     code           VARCHAR(64)    UNIQUE NOT NULL,
     name           TEXT           NOT NULL,
-    sequence_order INT            NOT NULL DEFAULT 100,
+    sequence_order INT            NOT NULL DEFAULT 100 CHECK (sequence_order > 0),
     norm_per_hour  NUMERIC(10, 2) NOT NULL CHECK (norm_per_hour > 0),
-    kpi_weight     NUMERIC(6, 3)  NOT NULL DEFAULT 1.000,
+    kpi_weight     NUMERIC(6, 3)  NOT NULL DEFAULT 1.000 CHECK (kpi_weight > 0),
     is_packing     BOOLEAN        NOT NULL DEFAULT FALSE,
     is_final_sale  BOOLEAN        NOT NULL DEFAULT FALSE,
     rules_json     JSONB          NOT NULL DEFAULT '{}'::jsonb,
@@ -43,16 +47,37 @@ CREATE TABLE operations (
     created_at     TIMESTAMPTZ    NOT NULL DEFAULT NOW()
 );
 
+CREATE UNIQUE INDEX uq_operations_active_sequence
+    ON operations (sequence_order)
+    WHERE is_active = TRUE;
+
 CREATE TABLE pallets (
-    id           SERIAL PRIMARY KEY,
-    qr_code      VARCHAR(128)   UNIQUE NOT NULL,
-    product_id   INT            NOT NULL REFERENCES products(id),
-    planned_qty  NUMERIC(12, 2) NOT NULL CHECK (planned_qty > 0),
-    status       VARCHAR(32)    NOT NULL DEFAULT 'in_production'
-                 CHECK (status IN ('in_production', 'packed', 'sold', 'scrapped')),
-    created_at   TIMESTAMPTZ    NOT NULL DEFAULT NOW(),
-    updated_at   TIMESTAMPTZ    NOT NULL DEFAULT NOW()
+    id                   SERIAL PRIMARY KEY,
+    qr_code              VARCHAR(128)   UNIQUE NOT NULL,
+    product_id           INT            NOT NULL REFERENCES products(id),
+    planned_qty          NUMERIC(12, 2) NOT NULL CHECK (planned_qty > 0),
+    available_qty        NUMERIC(12, 2) NOT NULL CHECK (available_qty >= 0),
+    last_completed_order INT            NOT NULL DEFAULT 0 CHECK (last_completed_order >= 0),
+    status               VARCHAR(32)    NOT NULL DEFAULT 'in_production'
+                         CHECK (status IN ('in_production', 'packed', 'sold', 'scrapped')),
+    created_at           TIMESTAMPTZ    NOT NULL DEFAULT NOW(),
+    updated_at           TIMESTAMPTZ    NOT NULL DEFAULT NOW()
 );
+
+CREATE OR REPLACE FUNCTION fn_init_pallet_available_qty()
+RETURNS TRIGGER AS $$
+BEGIN
+    IF NEW.available_qty IS NULL THEN
+        NEW.available_qty := NEW.planned_qty;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_pallets_init_available_qty
+    BEFORE INSERT ON pallets
+    FOR EACH ROW
+    EXECUTE FUNCTION fn_init_pallet_available_qty();
 
 CREATE TABLE scan_events (
     id           BIGSERIAL PRIMARY KEY,
@@ -92,27 +117,30 @@ CREATE TABLE sales_ledger (
 CREATE OR REPLACE FUNCTION fn_handle_pallet_stage_transition()
 RETURNS TRIGGER AS $$
 DECLARE
-    v_is_packing    BOOLEAN;
-    v_is_final_sale BOOLEAN;
-    v_product_id    INT;
-    v_unit_cost     NUMERIC(12, 2);
-    v_sale_price    NUMERIC(12, 2);
+    v_sequence_order INT;
+    v_is_packing     BOOLEAN;
+    v_is_final_sale  BOOLEAN;
+    v_product_id     INT;
+    v_unit_cost      NUMERIC(12, 2);
+    v_sale_price     NUMERIC(12, 2);
 BEGIN
     IF NEW.event_type <> 'scan' THEN
         RETURN NEW;
     END IF;
 
-    SELECT is_packing, is_final_sale
-      INTO v_is_packing, v_is_final_sale
+    SELECT sequence_order, is_packing, is_final_sale
+      INTO v_sequence_order, v_is_packing, v_is_final_sale
       FROM operations
      WHERE id = NEW.operation_id;
 
-    IF v_is_packing THEN
+    IF NEW.good_qty = 0 THEN
         UPDATE pallets
-           SET status = 'packed',
+           SET last_completed_order = v_sequence_order,
+               available_qty = 0,
+               status = 'scrapped',
                updated_at = NOW()
-         WHERE id = NEW.pallet_id
-           AND status = 'in_production';
+         WHERE id = NEW.pallet_id;
+        RETURN NEW;
     END IF;
 
     IF v_is_final_sale THEN
@@ -123,19 +151,32 @@ BEGIN
          WHERE pallet.id = NEW.pallet_id;
 
         UPDATE pallets
-           SET status = 'sold',
+           SET last_completed_order = v_sequence_order,
+               available_qty = NEW.good_qty,
+               status = 'sold',
                updated_at = NOW()
          WHERE id = NEW.pallet_id;
 
-        IF NEW.good_qty > 0 THEN
-            INSERT INTO sales_ledger (
-                scan_event_id, pallet_id, product_id, shift_id,
-                sold_qty, unit_cost, unit_price, sold_at
-            ) VALUES (
-                NEW.id, NEW.pallet_id, v_product_id, NEW.shift_id,
-                NEW.good_qty, v_unit_cost, v_sale_price, NEW.scanned_at
-            );
-        END IF;
+        INSERT INTO sales_ledger (
+            scan_event_id, pallet_id, product_id, shift_id,
+            sold_qty, unit_cost, unit_price, sold_at
+        ) VALUES (
+            NEW.id, NEW.pallet_id, v_product_id, NEW.shift_id,
+            NEW.good_qty, v_unit_cost, v_sale_price, NEW.scanned_at
+        );
+    ELSIF v_is_packing THEN
+        UPDATE pallets
+           SET last_completed_order = v_sequence_order,
+               available_qty = NEW.good_qty,
+               status = CASE WHEN status = 'in_production' THEN 'packed' ELSE status END,
+               updated_at = NOW()
+         WHERE id = NEW.pallet_id;
+    ELSE
+        UPDATE pallets
+           SET last_completed_order = v_sequence_order,
+               available_qty = NEW.good_qty,
+               updated_at = NOW()
+         WHERE id = NEW.pallet_id;
     END IF;
 
     RETURN NEW;
@@ -174,3 +215,7 @@ CREATE TABLE auxiliary_work_logs (
 
 CREATE INDEX idx_auxiliary_work_logs_shift_emp
     ON auxiliary_work_logs (shift_id, employee_id);
+
+CREATE UNIQUE INDEX uq_aux_logs_active_session
+    ON auxiliary_work_logs (shift_id, employee_id)
+    WHERE status = 'in_progress';

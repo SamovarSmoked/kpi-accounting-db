@@ -34,14 +34,20 @@ public sealed record Operation(
     bool IsPacking = false,
     bool IsFinalSale = false,
     int Version = 1,
-    bool IsActive = true);
+    bool IsActive = true,
+    int? MinSecondsBetweenScans = null);
 
 public sealed record Pallet(
     int Id,
     string QrCode,
     int ProductId,
     decimal PlannedQty,
-    string Status);
+    string Status,
+    int LastCompletedOrder = 0,
+    decimal? AvailableQty = null)
+{
+    public decimal EffectiveAvailableQty => AvailableQty ?? PlannedQty;
+}
 
 public sealed record OperationStats(
     decimal GoodQty,

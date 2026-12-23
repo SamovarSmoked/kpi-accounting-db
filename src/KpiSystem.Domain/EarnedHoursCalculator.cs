@@ -80,6 +80,21 @@ public sealed class FixedMinutesTimeBoxPolicy : IAuxiliaryTimeBoxPolicy
 
 public static class EarnedHoursCalculator
 {
+    public static decimal CalculateElapsedShiftHours(
+        DateTimeOffset shiftStartedAt,
+        DateTimeOffset nowUtc,
+        decimal standardShiftHours = 8.00m)
+    {
+        if (standardShiftHours <= 0m)
+        {
+            throw new ArgumentOutOfRangeException(nameof(standardShiftHours));
+        }
+
+        var elapsed = (decimal)(nowUtc - shiftStartedAt).TotalHours;
+        var minHours = Math.Min(1m, standardShiftHours);
+        return Math.Round(Math.Clamp(elapsed, minHours, standardShiftHours), 4);
+    }
+
     public static string DetermineAuxiliaryStatus(
         AuxiliaryTask task,
         decimal existingUsedMinutes,
@@ -163,21 +178,26 @@ public static class EarnedHoursCalculator
             }
         }
 
-        var approvedAuxHours = Math.Round(approvedAuxMinutes / 60m, 4);
+        var roundedShiftHours = Math.Round(shiftElapsedHours, 4);
+        var rawApprovedAuxHours = Math.Round(approvedAuxMinutes / 60m, 4);
+        var approvedAuxHours = Math.Min(roundedShiftHours, rawApprovedAuxHours);
         var pendingAuxHours = Math.Round(pendingAuxMinutes / 60m, 4);
-        var productionHours = Math.Max(0.25m, Math.Round(shiftElapsedHours - approvedAuxHours, 4));
+        var productionHours = Math.Max(0m, Math.Round(roundedShiftHours - approvedAuxHours, 4));
         var totalQty = totalGoodQty + totalDefectQty;
         var qualityFactor = totalQty > 0m ? Math.Round(totalGoodQty / totalQty, 4) : 1m;
         var roundedEarnedHours = Math.Round(earnedHours, 4);
         var roundedWeightedEarnedHours = Math.Round(weightedEarnedHours, 4);
-        var shiftEfficiency = Math.Round(roundedEarnedHours / productionHours, 4);
-        var kpiMultiplier = totalQty > 0m
-            ? effectivePolicy.CalculateMultiplier(shiftEfficiency, qualityFactor)
-            : effectivePolicy.BaseMultiplier;
+        var efficiencyHours = productionHours > 0m ? Math.Max(0.25m, productionHours) : 0m;
+        var shiftEfficiency = efficiencyHours > 0m ? Math.Round(roundedEarnedHours / efficiencyHours, 4) : 0m;
+        var kpiMultiplier = productionHours == 0m
+            ? effectivePolicy.BaseMultiplier
+            : totalQty > 0m
+                ? effectivePolicy.CalculateMultiplier(shiftEfficiency, qualityFactor)
+                : effectivePolicy.MinMultiplier;
 
         return new ShiftKpiSummary(
             employeeId,
-            Math.Round(shiftElapsedHours, 4),
+            roundedShiftHours,
             productionHours,
             approvedAuxHours,
             pendingAuxHours,

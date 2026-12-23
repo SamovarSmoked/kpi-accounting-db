@@ -74,4 +74,41 @@ public sealed class EarnedHoursCalculatorTests
         Assert.Equal("auto_approved", EarnedHoursCalculator.DetermineAuxiliaryStatus(task, 55m, 15m, 8m, ratioPolicy));
         Assert.Equal("pending_approval", EarnedHoursCalculator.DetermineAuxiliaryStatus(task, 55m, 15m, 8m, fixedPolicy));
     }
+
+    [Fact]
+    public void CalculateShiftSummary_CapsApprovedAuxHours_AndPreventsDoublePayment()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var logs = new[]
+        {
+            new AuxiliaryWorkLog(1, 1, 10, 1, now.AddHours(-1), now, 90m, "auto_approved", null)
+        };
+
+        var summary = EarnedHoursCalculator.CalculateShiftSummary(10, 1m, [], logs);
+        Assert.Equal(1.0000m, summary.ApprovedAuxiliaryHours);
+        Assert.Equal(0.0000m, summary.ProductionHours);
+        Assert.Equal(1.0000m, summary.KpiMultiplier);
+
+        var pay = EarnedHoursCalculator.CalculateShiftPay(summary, 200m);
+        Assert.Equal(200.00m, pay);
+    }
+
+    [Fact]
+    public void CalculateShiftSummary_IdleDuringProductionHours_ReturnsMinMultiplier()
+    {
+        var summary = EarnedHoursCalculator.CalculateShiftSummary(10, 4m, [], []);
+        Assert.Equal(4.0000m, summary.ProductionHours);
+        Assert.Equal(0.0000m, summary.ShiftEfficiency);
+        Assert.Equal(0.8000m, summary.KpiMultiplier);
+    }
+
+    [Fact]
+    public void CalculateElapsedShiftHours_ClampsToMinOneHourAndStandardShiftHours()
+    {
+        var start = new DateTimeOffset(2026, 12, 23, 8, 0, 0, TimeSpan.Zero);
+
+        Assert.Equal(1.0000m, EarnedHoursCalculator.CalculateElapsedShiftHours(start, start.AddMinutes(10), 8m));
+        Assert.Equal(3.5000m, EarnedHoursCalculator.CalculateElapsedShiftHours(start, start.AddHours(3.5), 8m));
+        Assert.Equal(8.0000m, EarnedHoursCalculator.CalculateElapsedShiftHours(start, start.AddDays(5), 8m));
+    }
 }
