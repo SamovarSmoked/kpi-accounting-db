@@ -24,6 +24,23 @@ public sealed record Employee(
     bool IsActive = true,
     string QrToken = "");
 
+public sealed record WorkstationType(
+    int Id,
+    string Code,
+    string Name,
+    bool IsActive = true);
+
+public sealed record ProductRouteStep(
+    int Id,
+    int ProductId,
+    int OperationId,
+    int StepOrder,
+    string OperationCode = "",
+    string OperationName = "",
+    int? WorkstationTypeId = null,
+    string? WorkstationTypeCode = null,
+    string? WorkstationTypeName = null);
+
 public sealed record Operation(
     int Id,
     string Code,
@@ -35,7 +52,10 @@ public sealed record Operation(
     bool IsFinalSale = false,
     int Version = 1,
     bool IsActive = true,
-    int? MinSecondsBetweenScans = null);
+    int? MinSecondsBetweenScans = null,
+    int? WorkstationTypeId = null,
+    string? WorkstationTypeCode = null,
+    string? WorkstationTypeName = null);
 
 public sealed record Pallet(
     int Id,

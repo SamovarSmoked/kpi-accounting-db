@@ -25,12 +25,19 @@ INSERT INTO employees (full_name, badge_code, default_shift_id, role_title) VALU
     ('Денис Сидоренко',     'EMP-207', 2, 'Пакувальник'),
     ('Катерина Захаренко',  'EMP-208', 2, 'Логіст / Відвантаження');
 
-INSERT INTO operations (code, name, sequence_order, norm_per_hour, kpi_weight, is_packing, is_final_sale, rules_json) VALUES
-    ('OP-PCB',   'Монтаж плати (SMT)',           10, 20.00, 1.300, FALSE, FALSE, '{"min_seconds_between_scans": 15}'),
-    ('OP-COOL',  'Збірка охолодження і корпусу', 20, 25.00, 1.150, FALSE, FALSE, '{"min_seconds_between_scans": 10}'),
-    ('OP-FLASH', 'Прошивка BIOS і стрес-тест',   30, 18.00, 1.400, FALSE, FALSE, '{"min_seconds_between_scans": 20}'),
-    ('OP-PACK',  'Пакування та пломбування',     40, 40.00, 1.000, TRUE,  FALSE, '{"min_seconds_between_scans": 5}'),
-    ('OP-SOLD',  'ПРОДАНО (Відвантаження)',      50, 60.00, 1.000, FALSE, TRUE,  '{"requires_packed": true}');
+INSERT INTO workstation_types (code, name) VALUES
+    ('WS-SMT',  'Лінія SMT-монтажу'),
+    ('WS-ASM',  'Дільниця механічної збірки'),
+    ('WS-TEST', 'Стенд прошивки та тестування'),
+    ('WS-PACK', 'Стіл пакування та пломбування'),
+    ('WS-SHIP', 'Зона відвантаження');
+
+INSERT INTO operations (code, name, sequence_order, norm_per_hour, kpi_weight, workstation_type_id, is_packing, is_final_sale, rules_json) VALUES
+    ('OP-PCB',   'Монтаж плати (SMT)',           10, 20.00, 1.300, 1, FALSE, FALSE, '{"min_seconds_between_scans": 15}'),
+    ('OP-COOL',  'Збірка охолодження і корпусу', 20, 25.00, 1.150, 2, FALSE, FALSE, '{"min_seconds_between_scans": 10}'),
+    ('OP-FLASH', 'Прошивка BIOS і стрес-тест',   30, 18.00, 1.400, 3, FALSE, FALSE, '{"min_seconds_between_scans": 20}'),
+    ('OP-PACK',  'Пакування та пломбування',     40, 40.00, 1.000, 4, TRUE,  FALSE, '{"min_seconds_between_scans": 5}'),
+    ('OP-SOLD',  'ПРОДАНО (Відвантаження)',      50, 60.00, 1.000, 5, FALSE, TRUE,  '{"requires_packed": true}');
 
 INSERT INTO pallets (qr_code, product_id, planned_qty, status)
 SELECT

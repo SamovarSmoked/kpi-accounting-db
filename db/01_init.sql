@@ -32,24 +32,45 @@ CREATE TABLE employees (
     created_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE workstation_types (
+    id         SERIAL PRIMARY KEY,
+    code       VARCHAR(64) UNIQUE NOT NULL,
+    name       TEXT        NOT NULL,
+    is_active  BOOLEAN     NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE operations (
-    id             SERIAL PRIMARY KEY,
-    code           VARCHAR(64)    UNIQUE NOT NULL,
-    name           TEXT           NOT NULL,
-    sequence_order INT            NOT NULL DEFAULT 100 CHECK (sequence_order > 0),
-    norm_per_hour  NUMERIC(10, 2) NOT NULL CHECK (norm_per_hour > 0),
-    kpi_weight     NUMERIC(6, 3)  NOT NULL DEFAULT 1.000 CHECK (kpi_weight > 0),
-    is_packing     BOOLEAN        NOT NULL DEFAULT FALSE,
-    is_final_sale  BOOLEAN        NOT NULL DEFAULT FALSE,
-    rules_json     JSONB          NOT NULL DEFAULT '{}'::jsonb,
-    version        INT            NOT NULL DEFAULT 1,
-    is_active      BOOLEAN        NOT NULL DEFAULT TRUE,
-    created_at     TIMESTAMPTZ    NOT NULL DEFAULT NOW()
+    id                  SERIAL PRIMARY KEY,
+    code                VARCHAR(64)    UNIQUE NOT NULL,
+    name                TEXT           NOT NULL,
+    sequence_order      INT            NOT NULL DEFAULT 100 CHECK (sequence_order > 0),
+    norm_per_hour       NUMERIC(10, 2) NOT NULL CHECK (norm_per_hour > 0),
+    kpi_weight          NUMERIC(6, 3)  NOT NULL DEFAULT 1.000 CHECK (kpi_weight > 0),
+    workstation_type_id INT            REFERENCES workstation_types(id),
+    is_packing          BOOLEAN        NOT NULL DEFAULT FALSE,
+    is_final_sale       BOOLEAN        NOT NULL DEFAULT FALSE,
+    rules_json          JSONB          NOT NULL DEFAULT '{}'::jsonb,
+    version             INT            NOT NULL DEFAULT 1,
+    is_active           BOOLEAN        NOT NULL DEFAULT TRUE,
+    created_at          TIMESTAMPTZ    NOT NULL DEFAULT NOW()
 );
 
 CREATE UNIQUE INDEX uq_operations_active_sequence
     ON operations (sequence_order)
     WHERE is_active = TRUE;
+
+CREATE TABLE product_routes (
+    id           SERIAL PRIMARY KEY,
+    product_id   INT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    operation_id INT NOT NULL REFERENCES operations(id),
+    step_order   INT NOT NULL CHECK (step_order > 0),
+    UNIQUE (product_id, operation_id),
+    UNIQUE (product_id, step_order)
+);
+
+CREATE INDEX idx_product_routes_product_step
+    ON product_routes (product_id, step_order);
 
 CREATE TABLE pallets (
     id                   SERIAL PRIMARY KEY,
@@ -117,18 +138,30 @@ CREATE TABLE sales_ledger (
 CREATE OR REPLACE FUNCTION fn_handle_pallet_stage_transition()
 RETURNS TRIGGER AS $$
 DECLARE
-    v_sequence_order INT;
-    v_is_packing     BOOLEAN;
-    v_is_final_sale  BOOLEAN;
-    v_product_id     INT;
-    v_unit_cost      NUMERIC(12, 2);
-    v_sale_price     NUMERIC(12, 2);
+    v_sequence_order   INT;
+    v_route_step_order INT;
+    v_is_packing       BOOLEAN;
+    v_is_final_sale    BOOLEAN;
+    v_product_id       INT;
+    v_unit_cost        NUMERIC(12, 2);
+    v_sale_price       NUMERIC(12, 2);
 BEGIN
     IF NEW.event_type <> 'scan' THEN
         RETURN NEW;
     END IF;
 
-    SELECT sequence_order, is_packing, is_final_sale
+    SELECT product_id
+      INTO v_product_id
+      FROM pallets
+     WHERE id = NEW.pallet_id;
+
+    SELECT step_order
+      INTO v_route_step_order
+      FROM product_routes
+     WHERE product_id = v_product_id
+       AND operation_id = NEW.operation_id;
+
+    SELECT COALESCE(v_route_step_order, sequence_order), is_packing, is_final_sale
       INTO v_sequence_order, v_is_packing, v_is_final_sale
       FROM operations
      WHERE id = NEW.operation_id;
@@ -144,11 +177,10 @@ BEGIN
     END IF;
 
     IF v_is_final_sale THEN
-        SELECT pallet.product_id, product.unit_cost, product.sale_price
-          INTO v_product_id, v_unit_cost, v_sale_price
-          FROM pallets pallet
-          JOIN products product ON product.id = pallet.product_id
-         WHERE pallet.id = NEW.pallet_id;
+        SELECT unit_cost, sale_price
+          INTO v_unit_cost, v_sale_price
+          FROM products
+         WHERE id = v_product_id;
 
         UPDATE pallets
            SET last_completed_order = v_sequence_order,
