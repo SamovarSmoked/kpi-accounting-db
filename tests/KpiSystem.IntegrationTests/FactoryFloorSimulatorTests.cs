@@ -80,6 +80,32 @@ public sealed class FactoryFloorSimulatorTests : IAsyncLifetime
             Assert.Equal("DUPLICATE_SCAN", outcome.ErrorCode);
         });
 
+        var coolOutcomes = await RunStageConcurrentlyAsync(
+            WorkersCount,
+            PalletsCount,
+            palletIndex =>
+            {
+                var badge = workers[(palletIndex - 1 + 3) % WorkersCount];
+                var qr = pallets[palletIndex - 1];
+                return ingestion.IngestPalletScanAsync(new PalletScanCommand(badge, "OP-COOL", qr));
+            });
+
+        Assert.Equal(PalletsCount, coolOutcomes.Count);
+        Assert.All(coolOutcomes, outcome => Assert.True(outcome.Success, outcome.ErrorMessage));
+
+        var flashOutcomes = await RunStageConcurrentlyAsync(
+            WorkersCount,
+            PalletsCount,
+            palletIndex =>
+            {
+                var badge = workers[(palletIndex - 1 + 5) % WorkersCount];
+                var qr = pallets[palletIndex - 1];
+                return ingestion.IngestPalletScanAsync(new PalletScanCommand(badge, "OP-FLASH", qr));
+            });
+
+        Assert.Equal(PalletsCount, flashOutcomes.Count);
+        Assert.All(flashOutcomes, outcome => Assert.True(outcome.Success, outcome.ErrorMessage));
+
         var packOutcomes = await RunStageConcurrentlyAsync(
             WorkersCount,
             PalletsCount,
@@ -119,14 +145,16 @@ public sealed class FactoryFloorSimulatorTests : IAsyncLifetime
         var opByCode = operations.ToDictionary(operation => operation.Code, StringComparer.OrdinalIgnoreCase);
 
         AssertOperationTotals(dbRows, opByCode["OP-PCB"].Id, PalletsCount, 4900m, 100m);
-        AssertOperationTotals(dbRows, opByCode["OP-PACK"].Id, PalletsCount, 5000m, 0m);
-        AssertOperationTotals(dbRows, opByCode["OP-SOLD"].Id, PalletsCount, 5000m, 0m);
+        AssertOperationTotals(dbRows, opByCode["OP-COOL"].Id, PalletsCount, 4900m, 0m);
+        AssertOperationTotals(dbRows, opByCode["OP-FLASH"].Id, PalletsCount, 4900m, 0m);
+        AssertOperationTotals(dbRows, opByCode["OP-PACK"].Id, PalletsCount, 4900m, 0m);
+        AssertOperationTotals(dbRows, opByCode["OP-SOLD"].Id, PalletsCount, 4900m, 0m);
 
         var salesSummary = await repository.GetSalesSummaryAsync(activeShift.Id);
         Assert.Equal(PalletsCount, salesSummary.SoldPallets);
-        Assert.Equal(5000m, salesSummary.TotalUnitsSold);
-        Assert.Equal(5000m * SalePrice, salesSummary.TotalRevenue);
-        Assert.Equal(5000m * (SalePrice - UnitCost), salesSummary.TotalProfit);
+        Assert.Equal(4900m, salesSummary.TotalUnitsSold);
+        Assert.Equal(4900m * SalePrice, salesSummary.TotalRevenue);
+        Assert.Equal(4900m * (SalePrice - UnitCost), salesSummary.TotalProfit);
 
         var freshCache = new ShiftBoardCache(99);
         var freshEngine = new KpiEngineService(repository, freshCache);

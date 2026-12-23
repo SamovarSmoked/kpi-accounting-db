@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using KpiSystem.Api;
 using KpiSystem.Domain;
 using Microsoft.AspNetCore.Hosting;
@@ -10,6 +11,8 @@ namespace KpiSystem.IntegrationTests;
 [Collection("Postgres")]
 public sealed class ApiIntegrationTests : IAsyncLifetime
 {
+    private const string SupervisorPin = "1234";
+
     private readonly PostgresTestFixture _fixture;
     private WebApplicationFactory<Program> _factory = null!;
     private HttpClient _client = null!;
@@ -30,6 +33,9 @@ public sealed class ApiIntegrationTests : IAsyncLifetime
                 builder.UseSetting("PaceLimiter:MinimumIntervalSeconds", "5");
                 builder.UseSetting("PaceLimiter:MaxScansPerWindow", "20");
                 builder.UseSetting("PaceLimiter:WindowSeconds", "60");
+                builder.UseSetting("SupervisorAuth:Pin", SupervisorPin);
+                builder.UseSetting("SupervisorAuth:Required", "true");
+                builder.UseSetting("KioskAuth:RequireQrToken", "true");
             });
 
         _client = _factory.CreateClient();
@@ -55,11 +61,40 @@ public sealed class ApiIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task PostScan_RecordsEventUpdatesBoard_AndRejectsDuplicateWith409()
+    public async Task PublicEmployeesEndpoint_HidesQrToken_WhileSupervisorEndpointRequiresPin()
     {
+        var publicJson = await _client.GetStringAsync("/api/employees");
+        using var publicDoc = JsonDocument.Parse(publicJson);
+        Assert.True(publicDoc.RootElement.GetArrayLength() > 0);
+        Assert.False(publicDoc.RootElement[0].TryGetProperty("qrToken", out _));
+
+        var unauthorized = await _client.GetAsync("/api/supervisor/employees");
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/supervisor/employees");
+        request.Headers.Add("X-Supervisor-Pin", SupervisorPin);
+        var authorized = await _client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, authorized.StatusCode);
+
+        var employees = await authorized.Content.ReadFromJsonAsync<List<Employee>>();
+        Assert.NotNull(employees);
+        Assert.All(employees!, employee => Assert.StartsWith("KPIW:", employee.QrToken));
+    }
+
+    [Fact]
+    public async Task PostScan_RejectsRawBadgeWhenQrTokenRequired_AndAcceptsValidToken()
+    {
+        var rawBadgeResponse = await _client.PostAsJsonAsync(
+            "/api/scans",
+            new ScanHttpRequest("EMP-101", "OP-PCB", "PLT-GPU-0001"));
+        Assert.Equal(HttpStatusCode.Forbidden, rawBadgeResponse.StatusCode);
+
+        var token1 = await GetEmployeeQrTokenAsync("EMP-101");
+        var token2 = await GetEmployeeQrTokenAsync("EMP-102");
+
         var firstResponse = await _client.PostAsJsonAsync(
             "/api/scans",
-            new ScanHttpRequest("EMP-101", "OP-PCB", "PLT-GPU-0001", DefectQty: 2m));
+            new ScanHttpRequest(token1, "OP-PCB", "PLT-GPU-0001", DefectQty: 2m));
 
         Assert.Equal(HttpStatusCode.OK, firstResponse.StatusCode);
         var firstOutcome = await firstResponse.Content.ReadFromJsonAsync<ScanOutcome>();
@@ -69,7 +104,7 @@ public sealed class ApiIntegrationTests : IAsyncLifetime
 
         var duplicateResponse = await _client.PostAsJsonAsync(
             "/api/scans",
-            new ScanHttpRequest("EMP-102", "OP-PCB", "PLT-GPU-0001"));
+            new ScanHttpRequest(token2, "OP-PCB", "PLT-GPU-0001"));
 
         Assert.Equal(HttpStatusCode.Conflict, duplicateResponse.StatusCode);
         var duplicateOutcome = await duplicateResponse.Content.ReadFromJsonAsync<ScanOutcome>();
@@ -85,15 +120,17 @@ public sealed class ApiIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task PostScan_EnforcesPaceLimiter_AndReturns429TooManyRequests()
     {
+        var token = await GetEmployeeQrTokenAsync("EMP-101");
+
         var firstResponse = await _client.PostAsJsonAsync(
             "/api/scans",
-            new ScanHttpRequest("EMP-101", "OP-PCB", "PLT-GPU-0001"));
+            new ScanHttpRequest(token, "OP-PCB", "PLT-GPU-0001"));
 
         Assert.Equal(HttpStatusCode.OK, firstResponse.StatusCode);
 
         var secondResponse = await _client.PostAsJsonAsync(
             "/api/scans",
-            new ScanHttpRequest("EMP-101", "OP-PCB", "PLT-GPU-0002"));
+            new ScanHttpRequest(token, "OP-PCB", "PLT-GPU-0002"));
 
         Assert.Equal(HttpStatusCode.TooManyRequests, secondResponse.StatusCode);
         var rejectedOutcome = await secondResponse.Content.ReadFromJsonAsync<ScanOutcome>();
@@ -102,15 +139,54 @@ public sealed class ApiIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task SwitchShiftEndpoint_ResetsBoardAndActivatesShift2()
+    public async Task PostScan_AlternatingBadgeAndToken_CannotBypassPaceLimiter()
     {
-        var scanResponse = await _client.PostAsJsonAsync(
+        await using var relaxedFactory = new WebApplicationFactory<Program>()
+            .WithWebHostBuilder(builder =>
+            {
+                builder.UseSetting("KPI_DB_CONNECTION", _fixture.ConnectionString);
+                builder.UseSetting("ConnectionStrings:Postgres", _fixture.ConnectionString);
+                builder.UseSetting("PaceLimiter:MinimumIntervalSeconds", "5");
+                builder.UseSetting("SupervisorAuth:Pin", SupervisorPin);
+                builder.UseSetting("KioskAuth:RequireQrToken", "false");
+            });
+
+        using var relaxedClient = relaxedFactory.CreateClient();
+        var token = await GetEmployeeQrTokenAsync("EMP-101");
+
+        var firstResponse = await relaxedClient.PostAsJsonAsync(
             "/api/scans",
             new ScanHttpRequest("EMP-101", "OP-PCB", "PLT-GPU-0001"));
+        Assert.Equal(HttpStatusCode.OK, firstResponse.StatusCode);
+
+        var bypassAttempt = await relaxedClient.PostAsJsonAsync(
+            "/api/scans",
+            new ScanHttpRequest(token, "OP-PCB", "PLT-GPU-0002"));
+        Assert.Equal(HttpStatusCode.TooManyRequests, bypassAttempt.StatusCode);
+    }
+
+    [Fact]
+    public async Task SupervisorEndpoints_RequireValidPin()
+    {
+        var token = await GetEmployeeQrTokenAsync("EMP-101");
+        var scanResponse = await _client.PostAsJsonAsync(
+            "/api/scans",
+            new ScanHttpRequest(token, "OP-PCB", "PLT-GPU-0001"));
         Assert.Equal(HttpStatusCode.OK, scanResponse.StatusCode);
 
-        var switchResponse = await _client.PostAsync("/api/shifts/next", null);
+        var unauthorizedSwitch = await _client.PostAsync("/api/shifts/next", null);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorizedSwitch.StatusCode);
+
+        var unauthorizedApprove = await _client.PostAsJsonAsync(
+            "/api/auxiliary/1/approve",
+            new ApproveAuxiliaryRequest("Self", true));
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorizedApprove.StatusCode);
+
+        using var switchRequest = new HttpRequestMessage(HttpMethod.Post, "/api/shifts/next");
+        switchRequest.Headers.Add("X-Supervisor-Pin", SupervisorPin);
+        var switchResponse = await _client.SendAsync(switchRequest);
         Assert.Equal(HttpStatusCode.OK, switchResponse.StatusCode);
+
         var nextShift = await switchResponse.Content.ReadFromJsonAsync<Shift>();
         Assert.NotNull(nextShift);
         Assert.Equal(2, nextShift!.Id);
@@ -119,5 +195,16 @@ public sealed class ApiIntegrationTests : IAsyncLifetime
         var board = await _client.GetFromJsonAsync<ShiftBoardResponse>("/api/board");
         Assert.Equal(2, board!.ActiveShift.Id);
         Assert.Empty(board.Rows);
+    }
+
+    private async Task<string> GetEmployeeQrTokenAsync(string badgeCode)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/supervisor/employees");
+        request.Headers.Add("X-Supervisor-Pin", SupervisorPin);
+        var response = await _client.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+
+        var employees = await response.Content.ReadFromJsonAsync<List<Employee>>();
+        return employees!.Single(item => item.BadgeCode == badgeCode).QrToken;
     }
 }

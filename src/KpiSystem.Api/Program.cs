@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using KpiSystem.Api;
 using KpiSystem.Domain;
 using KpiSystem.Ingestion;
@@ -25,6 +27,12 @@ var fixedMinutes = timeBoxSection.GetValue("FixedMinutes", 60m);
 var standardShiftHours = timeBoxSection.GetValue("StandardShiftHours", 8m);
 
 var defaultPrinterMac = builder.Configuration["TsplPrinter:DefaultBluetoothMac"] ?? string.Empty;
+var configuredSupervisorPin = builder.Configuration["KPI_SUPERVISOR_PIN"];
+var supervisorPin = !string.IsNullOrWhiteSpace(configuredSupervisorPin)
+    ? configuredSupervisorPin
+    : builder.Configuration["SupervisorAuth:Pin"] ?? "1234";
+var supervisorAuthRequired = builder.Configuration.GetValue("SupervisorAuth:Required", true);
+var requireQrToken = builder.Configuration.GetValue("KioskAuth:RequireQrToken", true);
 
 builder.Services.AddSingleton<IKpiRepository>(_ => new PostgresKpiRepository(connectionString));
 builder.Services.AddSingleton<IShiftBoardCache>(_ => new ShiftBoardCache());
@@ -73,7 +81,10 @@ app.MapGet("/api/board", async (
     var employeeById = employees.ToDictionary(employee => employee.Id);
     var operationById = operations.ToDictionary(operation => operation.Id);
     var snapshot = cache.GetBoardSnapshot();
-    var hoursWorked = Math.Max(1m, (decimal)(DateTimeOffset.UtcNow - activeShift.StartedAt).TotalHours);
+    var hoursWorked = EarnedHoursCalculator.CalculateElapsedShiftHours(
+        activeShift.StartedAt,
+        DateTimeOffset.UtcNow,
+        multiplierPolicy.StandardShiftHours);
 
     var rows = new List<BoardRowDto>();
     foreach (var employeeEntry in snapshot)
@@ -126,7 +137,31 @@ app.MapGet("/api/board", async (
     return Results.Ok(new ShiftBoardResponse(activeShift, orderedRows, salesSummary, employeeSummaries));
 });
 
+app.MapPost("/api/supervisor/verify", (VerifySupervisorPinRequest request) =>
+{
+    if (string.IsNullOrWhiteSpace(request.Pin) || !PinsEqual(request.Pin.Trim(), supervisorPin))
+    {
+        return Results.Json(new { error = "Невірний PIN майстра." }, statusCode: StatusCodes.Status401Unauthorized);
+    }
+
+    return Results.Ok(new { authorized = true });
+});
+
+app.MapGet("/api/supervisor/employees", async (
+    HttpContext httpContext,
+    IKpiRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    {
+        return UnauthorizedSupervisorResult();
+    }
+
+    return Results.Ok(await repository.GetEmployeesAsync(cancellationToken));
+});
+
 app.MapGet("/api/payroll/shift", async (
+    HttpContext httpContext,
     decimal? baseHourlyRate,
     IKpiRepository repository,
     IShiftBoardCache cache,
@@ -134,6 +169,11 @@ app.MapGet("/api/payroll/shift", async (
     IAuxiliaryTimeBoxPolicy timeBoxPolicy,
     CancellationToken cancellationToken) =>
 {
+    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    {
+        return UnauthorizedSupervisorResult();
+    }
+
     if (baseHourlyRate.HasValue && baseHourlyRate.Value < 0m)
     {
         return Results.BadRequest(new { error = "baseHourlyRate не може бути від'ємним." });
@@ -144,7 +184,10 @@ app.MapGet("/api/payroll/shift", async (
     var operations = await repository.GetOperationsAsync(cancellationToken);
     var auxiliaryLogs = await repository.GetShiftAuxiliaryLogsAsync(activeShift.Id, cancellationToken: cancellationToken);
     var snapshot = cache.GetBoardSnapshot();
-    var hoursWorked = Math.Max(1m, (decimal)(DateTimeOffset.UtcNow - activeShift.StartedAt).TotalHours);
+    var hoursWorked = EarnedHoursCalculator.CalculateElapsedShiftHours(
+        activeShift.StartedAt,
+        DateTimeOffset.UtcNow,
+        multiplierPolicy.StandardShiftHours);
 
     var payrollRows = BuildEmployeePayrollRows(
         employees,
@@ -187,6 +230,11 @@ app.MapPost("/api/auxiliary/start", async (
         return Results.BadRequest(new { error = "BadgeCode та TaskCode є обов'язковими." });
     }
 
+    if (!IsValidWorkerCredential(request.BadgeCode, requireQrToken))
+    {
+        return ForbiddenWorkerCredentialResult();
+    }
+
     var shift = await repository.GetActiveShiftAsync(cancellationToken);
     var employee = await repository.GetEmployeeByBadgeAsync(request.BadgeCode, cancellationToken);
     if (employee is null || !employee.IsActive)
@@ -211,9 +259,16 @@ app.MapPost("/api/auxiliary/start", async (
         return Results.Conflict(new { error = $"У працівника {employee.BadgeCode} вже є активна сесія (ID={existingActive.Id})." });
     }
 
-    var started = await repository.StartAuxiliarySessionAsync(shift.Id, employee.Id, task.Id, DateTimeOffset.UtcNow, cancellationToken);
-    await hubContext.Clients.All.SendAsync("AuxiliaryUpdated", started, cancellationToken);
-    return Results.Ok(started);
+    try
+    {
+        var started = await repository.StartAuxiliarySessionAsync(shift.Id, employee.Id, task.Id, DateTimeOffset.UtcNow, cancellationToken);
+        await hubContext.Clients.All.SendAsync("AuxiliaryUpdated", started, cancellationToken);
+        return Results.Ok(started);
+    }
+    catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+    {
+        return Results.Conflict(new { error = $"У працівника {employee.BadgeCode} вже є активна сесія." });
+    }
 });
 
 app.MapPost("/api/auxiliary/stop", async (
@@ -229,6 +284,11 @@ app.MapPost("/api/auxiliary/stop", async (
         return Results.BadRequest(new { error = "BadgeCode є обов'язковим." });
     }
 
+    if (!IsValidWorkerCredential(request.BadgeCode, requireQrToken))
+    {
+        return ForbiddenWorkerCredentialResult();
+    }
+
     var shift = await repository.GetActiveShiftAsync(cancellationToken);
     var employee = await repository.GetEmployeeByBadgeAsync(request.BadgeCode, cancellationToken);
     if (employee is null || !employee.IsActive)
@@ -236,44 +296,29 @@ app.MapPost("/api/auxiliary/stop", async (
         return Results.NotFound(new { error = $"Робітника {request.BadgeCode} не знайдено." });
     }
 
-    var activeSession = await repository.GetActiveAuxiliarySessionAsync(shift.Id, employee.Id, cancellationToken);
-    if (activeSession is null)
-    {
-        return Results.NotFound(new { error = $"У працівника {employee.BadgeCode} немає активної сесії." });
-    }
-
-    var tasks = await repository.GetAuxiliaryTasksAsync(cancellationToken);
-    var task = tasks.First(item => item.Id == activeSession.TaskId);
-    var existingLogs = await repository.GetShiftAuxiliaryLogsAsync(shift.Id, employee.Id, cancellationToken);
-    var existingMinutes = existingLogs
-        .Where(log => log.Id != activeSession.Id &&
-                      !string.Equals(log.Status, "rejected", StringComparison.OrdinalIgnoreCase) &&
-                      !string.Equals(log.Status, "in_progress", StringComparison.OrdinalIgnoreCase))
-        .Sum(log => log.DurationMinutes);
-
-    var endedAt = DateTimeOffset.UtcNow;
-    var durationMinutes = Math.Max(0.01m, Math.Round((decimal)(endedAt - activeSession.StartedAt).TotalMinutes, 2));
-    var status = EarnedHoursCalculator.DetermineAuxiliaryStatus(
-        task,
-        existingMinutes,
-        durationMinutes,
+    var result = await repository.CompleteAuxiliarySessionAtomicAsync(
+        shift.Id,
+        employee.Id,
+        DateTimeOffset.UtcNow,
         multiplierPolicy.StandardShiftHours,
-        timeBoxPolicy);
-
-    var completed = await repository.CompleteAuxiliarySessionAsync(
-        activeSession.Id,
-        endedAt,
-        durationMinutes,
-        status,
+        timeBoxPolicy,
         cancellationToken);
 
-    await hubContext.Clients.All.SendAsync("AuxiliaryUpdated", completed, cancellationToken);
-    return Results.Ok(completed);
+    if (result.Log is null)
+    {
+        return result.ErrorCode == "ALREADY_COMPLETED"
+            ? Results.Conflict(new { error = result.ErrorMessage })
+            : Results.NotFound(new { error = result.ErrorMessage });
+    }
+
+    await hubContext.Clients.All.SendAsync("AuxiliaryUpdated", result.Log, cancellationToken);
+    return Results.Ok(result.Log);
 });
 
 app.MapPost("/api/auxiliary/micro-task", async (
     MicroTaskRequest request,
     IKpiRepository repository,
+    IPaceLimiter paceLimiter,
     IAuxiliaryTimeBoxPolicy timeBoxPolicy,
     KpiMultiplierPolicy multiplierPolicy,
     IHubContext<KpiBoardHub> hubContext,
@@ -282,6 +327,11 @@ app.MapPost("/api/auxiliary/micro-task", async (
     if (string.IsNullOrWhiteSpace(request.BadgeCode) || string.IsNullOrWhiteSpace(request.TaskCode))
     {
         return Results.BadRequest(new { error = "BadgeCode та TaskCode є обов'язковими." });
+    }
+
+    if (!IsValidWorkerCredential(request.BadgeCode, requireQrToken))
+    {
+        return ForbiddenWorkerCredentialResult();
     }
 
     var shift = await repository.GetActiveShiftAsync(cancellationToken);
@@ -302,39 +352,57 @@ app.MapPost("/api/auxiliary/micro-task", async (
         return Results.BadRequest(new { error = "Ця задача виконується у режимі Start/Stop сесії." });
     }
 
-    var existingLogs = await repository.GetShiftAuxiliaryLogsAsync(shift.Id, employee.Id, cancellationToken);
-    var existingMinutes = existingLogs
-        .Where(log => !string.Equals(log.Status, "rejected", StringComparison.OrdinalIgnoreCase) &&
-                      !string.Equals(log.Status, "in_progress", StringComparison.OrdinalIgnoreCase))
-        .Sum(log => log.DurationMinutes);
+    var auxPaceKey = $"AUX:{employee.Id}";
+    var nowUtc = DateTimeOffset.UtcNow;
+    var paceResult = paceLimiter.TryAcquire(auxPaceKey, nowUtc);
+    if (!paceResult.IsAllowed)
+    {
+        return Results.Json(
+            new { error = paceResult.RejectionReason, errorCode = paceResult.RejectionCode },
+            statusCode: StatusCodes.Status429TooManyRequests);
+    }
 
-    var status = EarnedHoursCalculator.DetermineAuxiliaryStatus(
-        task,
-        existingMinutes,
-        task.FixedMinutes,
-        multiplierPolicy.StandardShiftHours,
-        timeBoxPolicy);
+    AuxiliaryOperationResult result;
+    try
+    {
+        result = await repository.RecordMicroTaskAtomicAsync(
+            shift.Id,
+            employee.Id,
+            task,
+            nowUtc,
+            multiplierPolicy.StandardShiftHours,
+            timeBoxPolicy,
+            cancellationToken);
+    }
+    catch
+    {
+        paceLimiter.ReleaseAttempt(auxPaceKey, nowUtc);
+        throw;
+    }
 
-    var log = await repository.RecordMicroTaskLogAsync(
-        shift.Id,
-        employee.Id,
-        task.Id,
-        DateTimeOffset.UtcNow,
-        task.FixedMinutes,
-        status,
-        cancellationToken);
+    if (result.Log is null)
+    {
+        paceLimiter.ReleaseAttempt(auxPaceKey, nowUtc);
+        return Results.Conflict(new { error = result.ErrorMessage, errorCode = result.ErrorCode });
+    }
 
-    await hubContext.Clients.All.SendAsync("AuxiliaryUpdated", log, cancellationToken);
-    return Results.Ok(log);
+    await hubContext.Clients.All.SendAsync("AuxiliaryUpdated", result.Log, cancellationToken);
+    return Results.Ok(result.Log);
 });
 
 app.MapPost("/api/auxiliary/{id:long}/approve", async (
+    HttpContext httpContext,
     long id,
     ApproveAuxiliaryRequest request,
     IKpiRepository repository,
     IHubContext<KpiBoardHub> hubContext,
     CancellationToken cancellationToken) =>
 {
+    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    {
+        return UnauthorizedSupervisorResult();
+    }
+
     if (string.IsNullOrWhiteSpace(request.ApprovedBy))
     {
         return Results.BadRequest(new { error = "ApprovedBy є обов'язковим." });
@@ -344,7 +412,10 @@ app.MapPost("/api/auxiliary/{id:long}/approve", async (
     var updated = await repository.UpdateAuxiliaryLogStatusAsync(id, newStatus, request.ApprovedBy, cancellationToken);
     if (updated is null)
     {
-        return Results.NotFound(new { error = $"Запис допоміжної задачі {id} не знайдено." });
+        var existing = await repository.GetAuxiliaryLogByIdAsync(id, cancellationToken);
+        return existing is null
+            ? Results.NotFound(new { error = $"Запис допоміжної задачі {id} не знайдено." })
+            : Results.Conflict(new { error = "Можна підтвердити або відхилити лише запис у статусі pending_approval." });
     }
 
     await hubContext.Clients.All.SendAsync("AuxiliaryUpdated", updated, cancellationToken);
@@ -354,6 +425,7 @@ app.MapPost("/api/auxiliary/{id:long}/approve", async (
 app.MapPost("/api/scans", async (
     ScanHttpRequest request,
     ScanIngestionService ingestionService,
+    KpiEngineService engineService,
     IShiftBoardCache cache,
     IHubContext<KpiBoardHub> hubContext,
     CancellationToken cancellationToken) =>
@@ -371,12 +443,24 @@ app.MapPost("/api/scans", async (
             null));
     }
 
+    if (!IsValidWorkerCredential(request.BadgeCode, requireQrToken))
+    {
+        return Results.Json(
+            new ScanOutcome(
+                false,
+                "INVALID_CREDENTIAL",
+                "Для сканування потрібен персональний QR-бейдж (KPIW:...).",
+                null,
+                null,
+                null),
+            statusCode: StatusCodes.Status403Forbidden);
+    }
+
     var command = new PalletScanCommand(
         request.BadgeCode,
         request.OperationCode,
         request.PalletQrCode,
-        request.DefectQty,
-        request.OverrideGoodQty);
+        request.DefectQty);
 
     var outcome = await ingestionService.IngestPalletScanAsync(command, cancellationToken);
     if (!outcome.Success)
@@ -385,15 +469,17 @@ app.MapPost("/api/scans", async (
         {
             "PACE_TOO_FAST" or "PACE_WINDOW_EXCEEDED" =>
                 Results.Json(outcome, statusCode: StatusCodes.Status429TooManyRequests),
-            "DUPLICATE_SCAN" => Results.Conflict(outcome),
+            "DUPLICATE_SCAN" or "ACTIVE_AUX_SESSION" or "PALLET_CLOSED" or "ROUTE_VIOLATION" =>
+                Results.Conflict(outcome),
             "NOT_FOUND" => Results.NotFound(outcome),
             _ => Results.BadRequest(outcome)
         };
     }
 
+    var employee = await engineService.ResolveEmployeeAsync(request.BadgeCode, cancellationToken);
     var notification = new BoardUpdateNotification(
         cache.ActiveShiftId,
-        request.BadgeCode.Trim(),
+        employee?.BadgeCode ?? request.BadgeCode.Trim(),
         request.OperationCode.Trim(),
         request.PalletQrCode.Trim(),
         outcome);
@@ -403,7 +489,10 @@ app.MapPost("/api/scans", async (
 });
 
 app.MapGet("/api/employees", async (IKpiRepository repository, CancellationToken cancellationToken) =>
-    Results.Ok(await repository.GetEmployeesAsync(cancellationToken)));
+{
+    var employees = await repository.GetEmployeesAsync(cancellationToken);
+    return Results.Ok(employees.Select(ToPublicEmployee));
+});
 
 app.MapGet("/api/employees/resolve", async (
     string? code,
@@ -415,17 +504,30 @@ app.MapGet("/api/employees/resolve", async (
         return Results.BadRequest(new { error = "Параметр code є обов'язковим." });
     }
 
+    if (requireQrToken && !WorkerQrTokenGenerator.IsWorkerQrToken(code))
+    {
+        return Results.Json(
+            new { error = "Потрібен персональний QR-бейдж (KPIW:...)." },
+            statusCode: StatusCodes.Status403Forbidden);
+    }
+
     var employee = await repository.GetEmployeeByBadgeAsync(code, cancellationToken);
-    return employee is null
-        ? Results.NotFound(new { error = $"Робітника за кодом {code} не знайдено." })
-        : Results.Ok(employee);
+    return employee is null || !employee.IsActive
+        ? Results.NotFound(new { error = "Бейдж не знайдено або працівник неактивний." })
+        : Results.Ok(ToPublicEmployee(employee));
 });
 
 app.MapPost("/api/employees/{id:int}/regenerate-qr", async (
+    HttpContext httpContext,
     int id,
     IKpiRepository repository,
     CancellationToken cancellationToken) =>
 {
+    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    {
+        return UnauthorizedSupervisorResult();
+    }
+
     var employees = await repository.GetEmployeesAsync(cancellationToken);
     var existing = employees.FirstOrDefault(item => item.Id == id);
     if (existing is null)
@@ -441,10 +543,16 @@ app.MapPost("/api/employees/{id:int}/regenerate-qr", async (
 });
 
 app.MapPost("/api/employees", async (
+    HttpContext httpContext,
     CreateEmployeeRequest request,
     IKpiRepository repository,
     CancellationToken cancellationToken) =>
 {
+    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    {
+        return UnauthorizedSupervisorResult();
+    }
+
     if (string.IsNullOrWhiteSpace(request.BadgeCode) || string.IsNullOrWhiteSpace(request.FullName))
     {
         return Results.BadRequest(new { error = "BadgeCode та FullName є обов'язковими." });
@@ -471,15 +579,22 @@ app.MapGet("/api/operations", async (IKpiRepository repository, CancellationToke
     Results.Ok(await repository.GetOperationsAsync(cancellationToken)));
 
 app.MapPost("/api/operations", async (
+    HttpContext httpContext,
     CreateOperationRequest request,
     IKpiRepository repository,
     CancellationToken cancellationToken) =>
 {
+    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    {
+        return UnauthorizedSupervisorResult();
+    }
+
     if (string.IsNullOrWhiteSpace(request.Code) ||
         string.IsNullOrWhiteSpace(request.Name) ||
-        request.NormPerHour <= 0m)
+        request.NormPerHour <= 0m ||
+        request.KpiWeight <= 0m)
     {
-        return Results.BadRequest(new { error = "Code, Name та NormPerHour > 0 є обов'язковими." });
+        return Results.BadRequest(new { error = "Code, Name, NormPerHour > 0 та KpiWeight > 0 є обов'язковими." });
     }
 
     try
@@ -491,13 +606,14 @@ app.MapPost("/api/operations", async (
             request.KpiWeight,
             request.IsPacking,
             request.IsFinalSale,
+            request.SequenceOrder,
             cancellationToken);
 
         return Results.Created($"/api/operations/{operation.Id}", operation);
     }
     catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
     {
-        return Results.Conflict(new { error = $"Операція {request.Code} вже існує." });
+        return Results.Conflict(new { error = $"Операція {request.Code} або вказаний порядок вже існує." });
     }
 });
 
@@ -505,10 +621,16 @@ app.MapGet("/api/pallets", async (IKpiRepository repository, CancellationToken c
     Results.Ok(await repository.GetPalletsAsync(cancellationToken)));
 
 app.MapPost("/api/pallets", async (
+    HttpContext httpContext,
     CreatePalletRequest request,
     IKpiRepository repository,
     CancellationToken cancellationToken) =>
 {
+    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    {
+        return UnauthorizedSupervisorResult();
+    }
+
     if (string.IsNullOrWhiteSpace(request.QrCode) || request.ProductId <= 0 || request.PlannedQty <= 0m)
     {
         return Results.BadRequest(new { error = "QrCode, ProductId > 0 та PlannedQty > 0 є обов'язковими." });
@@ -538,11 +660,17 @@ app.MapGet("/api/products", async (IKpiRepository repository, CancellationToken 
     Results.Ok(await repository.GetProductsAsync(cancellationToken)));
 
 app.MapPatch("/api/products/{sku}/price", async (
+    HttpContext httpContext,
     string sku,
     UpdateProductPriceRequest request,
     IKpiRepository repository,
     CancellationToken cancellationToken) =>
 {
+    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    {
+        return UnauthorizedSupervisorResult();
+    }
+
     if (request.SalePrice < 0m)
     {
         return Results.BadRequest(new { error = "SalePrice не може бути від'ємним." });
@@ -555,11 +683,19 @@ app.MapPatch("/api/products/{sku}/price", async (
 });
 
 app.MapPost("/api/shifts/next", async (
+    HttpContext httpContext,
     KpiEngineService engineService,
+    IPaceLimiter paceLimiter,
     IHubContext<KpiBoardHub> hubContext,
     CancellationToken cancellationToken) =>
 {
+    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    {
+        return UnauthorizedSupervisorResult();
+    }
+
     var nextShift = await engineService.SwitchToNextShiftAsync(cancellationToken);
+    paceLimiter.Reset();
     await hubContext.Clients.All.SendAsync("ShiftSwitched", nextShift, cancellationToken);
     return Results.Ok(nextShift);
 });
@@ -574,10 +710,16 @@ app.MapGet("/api/printers/tspl/status", (BluetoothTsplPrinterService printerServ
     Results.Ok(new TsplPrinterStatusResponse(printerService.IsSupported, defaultPrinterMac)));
 
 app.MapPost("/api/printers/tspl/print", async (
+    HttpContext httpContext,
     PrintTsplRequest request,
     BluetoothTsplPrinterService printerService,
     CancellationToken cancellationToken) =>
 {
+    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    {
+        return UnauthorizedSupervisorResult();
+    }
+
     var targetMac = string.IsNullOrWhiteSpace(request.BluetoothMac)
         ? defaultPrinterMac
         : request.BluetoothMac;
@@ -590,6 +732,11 @@ app.MapPost("/api/printers/tspl/print", async (
     if (string.IsNullOrWhiteSpace(request.TsplContent))
     {
         return Results.BadRequest(new { error = "TsplContent є обов'язковим." });
+    }
+
+    if (request.TsplContent.Length > BluetoothTsplPrinterService.MaxTsplLength)
+    {
+        return Results.BadRequest(new { error = $"Перевищено максимальний розмір TSPL ({BluetoothTsplPrinterService.MaxTsplLength} символів)." });
     }
 
     var result = await printerService.PrintAsync(targetMac, request.TsplContent, cancellationToken);
@@ -610,6 +757,59 @@ app.MapPost("/api/printers/tspl/print", async (
 app.MapFallbackToFile("index.html");
 
 app.Run();
+
+static bool PinsEqual(string suppliedPin, string expectedPin)
+{
+    var suppliedHash = SHA256.HashData(Encoding.UTF8.GetBytes(suppliedPin));
+    var expectedHash = SHA256.HashData(Encoding.UTF8.GetBytes(expectedPin));
+    return CryptographicOperations.FixedTimeEquals(suppliedHash, expectedHash);
+}
+
+static bool IsSupervisorAuthorized(HttpContext httpContext, string expectedPin, bool isRequired)
+{
+    if (!isRequired)
+    {
+        return true;
+    }
+
+    var suppliedPin = httpContext.Request.Headers["X-Supervisor-Pin"].FirstOrDefault();
+    return !string.IsNullOrWhiteSpace(suppliedPin) && PinsEqual(suppliedPin.Trim(), expectedPin);
+}
+
+static IResult UnauthorizedSupervisorResult()
+{
+    return Results.Json(
+        new { error = "Потрібен коректний PIN майстра (X-Supervisor-Pin)." },
+        statusCode: StatusCodes.Status401Unauthorized);
+}
+
+static bool IsValidWorkerCredential(string? rawCode, bool requireQrToken)
+{
+    if (string.IsNullOrWhiteSpace(rawCode))
+    {
+        return false;
+    }
+
+    return !requireQrToken || WorkerQrTokenGenerator.IsWorkerQrToken(rawCode);
+}
+
+static IResult ForbiddenWorkerCredentialResult()
+{
+    return Results.Json(
+        new { error = "Для цієї дії потрібен персональний QR-бейдж (KPIW:...).", errorCode = "INVALID_CREDENTIAL" },
+        statusCode: StatusCodes.Status403Forbidden);
+}
+
+static PublicEmployeeDto ToPublicEmployee(Employee employee)
+{
+    return new PublicEmployeeDto(
+        employee.Id,
+        employee.FullName,
+        employee.BadgeCode,
+        employee.DefaultShiftId,
+        employee.RoleTitle,
+        employee.IsActive);
+}
 
 static IReadOnlyList<EmployeePayrollRowDto> BuildEmployeePayrollRows(
     IReadOnlyList<Employee> employees,

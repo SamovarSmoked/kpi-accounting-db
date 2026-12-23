@@ -61,6 +61,9 @@ public sealed class Phase1KpiIntegrationTests : IAsyncLifetime
         var session = await _repository.StartAuxiliarySessionAsync(1, employee.Id, cleanTask!.Id, now);
         Assert.Equal("in_progress", session.Status);
 
+        var prematureApprove = await _repository.UpdateAuxiliaryLogStatusAsync(session.Id, "approved", "SUP-01");
+        Assert.Null(prematureApprove);
+
         var sessionStatus = EarnedHoursCalculator.DetermineAuxiliaryStatus(cleanTask, trayTask.FixedMinutes, 55m, 8m, policy);
         Assert.Equal("pending_approval", sessionStatus);
 

@@ -43,11 +43,19 @@ public sealed class PostgresKpiIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task FinalSale_RequiresPackedStatus_AndRecordsRevenueAndProfitInSalesLedger()
+    public async Task FinalSale_RequiresStrictSequenceAndPackedStatus_AndRecordsRevenueAndProfitInSalesLedger()
     {
         var prematureSale = await _engine.RecordPalletScanAsync("EMP-108", "OP-SOLD", "PLT-GPU-0001");
         Assert.False(prematureSale.Success);
-        Assert.Equal("NOT_PACKED", prematureSale.ErrorCode);
+        Assert.Equal("ROUTE_VIOLATION", prematureSale.ErrorCode);
+
+        var prematurePack = await _engine.RecordPalletScanAsync("EMP-107", "OP-PACK", "PLT-GPU-0001");
+        Assert.False(prematurePack.Success);
+        Assert.Equal("ROUTE_VIOLATION", prematurePack.ErrorCode);
+
+        Assert.True((await _engine.RecordPalletScanAsync("EMP-101", "OP-PCB", "PLT-GPU-0001")).Success);
+        Assert.True((await _engine.RecordPalletScanAsync("EMP-103", "OP-COOL", "PLT-GPU-0001")).Success);
+        Assert.True((await _engine.RecordPalletScanAsync("EMP-105", "OP-FLASH", "PLT-GPU-0001")).Success);
 
         var packingOutcome = await _engine.RecordPalletScanAsync("EMP-107", "OP-PACK", "PLT-GPU-0001");
         Assert.True(packingOutcome.Success);
@@ -65,6 +73,10 @@ public sealed class PostgresKpiIntegrationTests : IAsyncLifetime
         var soldPallet = await _repository.GetPalletByQrAsync("PLT-GPU-0001");
         Assert.Equal("sold", soldPallet!.Status);
 
+        var repeatAfterSold = await _engine.RecordPalletScanAsync("EMP-102", "OP-PCB", "PLT-GPU-0001");
+        Assert.False(repeatAfterSold.Success);
+        Assert.Equal("DUPLICATE_SCAN", repeatAfterSold.ErrorCode);
+
         var summary = await _repository.GetSalesSummaryAsync(1);
         Assert.Equal(1, summary.SoldPallets);
         Assert.Equal(20m, summary.TotalUnitsSold);
@@ -75,9 +87,10 @@ public sealed class PostgresKpiIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task WarmUpFromDatabase_RestoresNestedHashTable_AfterRestart()
     {
-        await _engine.RecordPalletScanAsync("EMP-101", "OP-PCB", "PLT-GPU-0001", defectQty: 2m);
-        await _engine.RecordPalletScanAsync("EMP-101", "OP-PCB", "PLT-GPU-0002", defectQty: 0m);
-        await _engine.RecordPalletScanAsync("EMP-103", "OP-COOL", "PLT-GPU-0011");
+        Assert.True((await _engine.RecordPalletScanAsync("EMP-101", "OP-PCB", "PLT-GPU-0001", defectQty: 2m)).Success);
+        Assert.True((await _engine.RecordPalletScanAsync("EMP-101", "OP-PCB", "PLT-GPU-0002", defectQty: 0m)).Success);
+        Assert.True((await _engine.RecordPalletScanAsync("EMP-102", "OP-PCB", "PLT-GPU-0011")).Success);
+        Assert.True((await _engine.RecordPalletScanAsync("EMP-103", "OP-COOL", "PLT-GPU-0011")).Success);
 
         var freshCache = new ShiftBoardCache(99);
         var freshEngine = new KpiEngineService(_repository, freshCache);
@@ -102,7 +115,7 @@ public sealed class PostgresKpiIntegrationTests : IAsyncLifetime
     {
         var activeShift = await _repository.GetActiveShiftAsync();
         var addedEmployee = await _repository.AddEmployeeAsync("EMP-999", "Тестовий Оператор", activeShift.Id);
-        var addedOperation = await _repository.AddOperationAsync("OP-BURN", "Термопрогін", 30m, 1.25m);
+        var addedOperation = await _repository.AddOperationAsync("OP-BURN", "Термопрогін", 30m, 1.25m, sequenceOrder: 5);
 
         var outcome = await _engine.RecordPalletScanAsync(addedEmployee.BadgeCode, addedOperation.Code, "PLT-GPU-0021");
 
@@ -111,7 +124,9 @@ public sealed class PostgresKpiIntegrationTests : IAsyncLifetime
         Assert.Equal(10m, outcome.UpdatedStats!.GoodQty);
         Assert.Equal(1.0000m, outcome.Kpi!.QualityFactor);
 
-        var expectedHours = Math.Max(1m, (decimal)(outcome.UpdatedStats.LastScanAt - activeShift.StartedAt).TotalHours);
+        var expectedHours = KpiSystem.Domain.EarnedHoursCalculator.CalculateElapsedShiftHours(
+            activeShift.StartedAt,
+            outcome.UpdatedStats.LastScanAt);
         var expectedKpi = KpiSystem.Domain.KpiCalculator.Calculate(outcome.UpdatedStats, addedOperation, expectedHours);
         Assert.Equal(expectedKpi.Score, outcome.Kpi.Score);
     }
@@ -137,7 +152,10 @@ public sealed class PostgresKpiIntegrationTests : IAsyncLifetime
     [Fact]
     public async Task UpdateProductPrice_AffectsSubsequentSalesOnly()
     {
-        await _engine.RecordPalletScanAsync("EMP-107", "OP-PACK", "PLT-GPU-0001");
+        Assert.True((await _engine.RecordPalletScanAsync("EMP-101", "OP-PCB", "PLT-GPU-0001")).Success);
+        Assert.True((await _engine.RecordPalletScanAsync("EMP-103", "OP-COOL", "PLT-GPU-0001")).Success);
+        Assert.True((await _engine.RecordPalletScanAsync("EMP-105", "OP-FLASH", "PLT-GPU-0001")).Success);
+        Assert.True((await _engine.RecordPalletScanAsync("EMP-107", "OP-PACK", "PLT-GPU-0001")).Success);
         var firstSale = await _engine.RecordPalletScanAsync("EMP-108", "OP-SOLD", "PLT-GPU-0001");
         Assert.Equal(349.00m, firstSale.Sale!.UnitPrice);
 
@@ -145,10 +163,69 @@ public sealed class PostgresKpiIntegrationTests : IAsyncLifetime
         Assert.NotNull(updatedProduct);
         Assert.Equal(399.00m, updatedProduct!.SalePrice);
 
-        await _engine.RecordPalletScanAsync("EMP-107", "OP-PACK", "PLT-GPU-0002");
+        Assert.True((await _engine.RecordPalletScanAsync("EMP-101", "OP-PCB", "PLT-GPU-0002")).Success);
+        Assert.True((await _engine.RecordPalletScanAsync("EMP-103", "OP-COOL", "PLT-GPU-0002")).Success);
+        Assert.True((await _engine.RecordPalletScanAsync("EMP-105", "OP-FLASH", "PLT-GPU-0002")).Success);
+        Assert.True((await _engine.RecordPalletScanAsync("EMP-107", "OP-PACK", "PLT-GPU-0002")).Success);
         var secondSale = await _engine.RecordPalletScanAsync("EMP-108", "OP-SOLD", "PLT-GPU-0002");
         Assert.Equal(399.00m, secondSale.Sale!.UnitPrice);
         Assert.Equal(7980.00m, secondSale.Sale.Revenue);
         Assert.Equal(3780.00m, secondSale.Sale.Profit);
+    }
+
+    [Fact]
+    public async Task DefectPropagation_ReducesAvailableQty_AndFullDefectScrapsPallet()
+    {
+        var firstOutcome = await _engine.RecordPalletScanAsync("EMP-101", "OP-PCB", "PLT-GPU-0001", defectQty: 5m);
+        Assert.True(firstOutcome.Success);
+        Assert.Equal(15m, firstOutcome.UpdatedStats!.GoodQty);
+
+        var palletAfterFirst = await _repository.GetPalletByQrAsync("PLT-GPU-0001");
+        Assert.Equal(15m, palletAfterFirst!.AvailableQty);
+        Assert.Equal(10, palletAfterFirst.LastCompletedOrder);
+
+        var excessiveDefect = await _engine.RecordPalletScanAsync("EMP-103", "OP-COOL", "PLT-GPU-0001", defectQty: 16m);
+        Assert.False(excessiveDefect.Success);
+        Assert.Equal("INVALID_QTY", excessiveDefect.ErrorCode);
+
+        var fullDefect = await _engine.RecordPalletScanAsync("EMP-103", "OP-COOL", "PLT-GPU-0001", defectQty: 15m);
+        Assert.True(fullDefect.Success);
+        Assert.Equal(0m, fullDefect.UpdatedStats!.GoodQty);
+
+        var scrappedPallet = await _repository.GetPalletByQrAsync("PLT-GPU-0001");
+        Assert.Equal("scrapped", scrappedPallet!.Status);
+        Assert.Equal(0m, scrappedPallet.AvailableQty);
+
+        var afterScrap = await _engine.RecordPalletScanAsync("EMP-105", "OP-FLASH", "PLT-GPU-0001");
+        Assert.False(afterScrap.Success);
+        Assert.Equal("PALLET_CLOSED", afterScrap.ErrorCode);
+    }
+
+    [Fact]
+    public async Task ActiveAuxiliarySession_BlocksPalletScans_UntilStopped()
+    {
+        var employee = await _repository.GetEmployeeByBadgeAsync("EMP-101");
+        var cleanTask = await _repository.GetAuxiliaryTaskByCodeAsync("AUX-CLEAN");
+        Assert.NotNull(employee);
+        Assert.NotNull(cleanTask);
+
+        var session = await _repository.StartAuxiliarySessionAsync(1, employee!.Id, cleanTask!.Id, DateTimeOffset.UtcNow);
+        Assert.Equal("in_progress", session.Status);
+
+        var blockedScan = await _engine.RecordPalletScanAsync("EMP-101", "OP-PCB", "PLT-GPU-0001");
+        Assert.False(blockedScan.Success);
+        Assert.Equal("ACTIVE_AUX_SESSION", blockedScan.ErrorCode);
+
+        var policy = new ShiftRatioTimeBoxPolicy(0.15m);
+        var stopResult = await _repository.CompleteAuxiliarySessionAtomicAsync(
+            1,
+            employee.Id,
+            DateTimeOffset.UtcNow.AddMinutes(5),
+            8m,
+            policy);
+        Assert.NotNull(stopResult.Log);
+
+        var allowedScan = await _engine.RecordPalletScanAsync("EMP-101", "OP-PCB", "PLT-GPU-0001");
+        Assert.True(allowedScan.Success);
     }
 }

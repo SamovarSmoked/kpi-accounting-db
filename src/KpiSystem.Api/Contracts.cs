@@ -6,8 +6,17 @@ public sealed record ScanHttpRequest(
     string BadgeCode,
     string OperationCode,
     string PalletQrCode,
-    decimal DefectQty = 0m,
-    decimal? OverrideGoodQty = null);
+    decimal DefectQty = 0m);
+
+public sealed record PublicEmployeeDto(
+    int Id,
+    string FullName,
+    string BadgeCode,
+    int? DefaultShiftId,
+    string RoleTitle,
+    bool IsActive);
+
+public sealed record VerifySupervisorPinRequest(string Pin);
 
 public sealed record CreateEmployeeRequest(
     string BadgeCode,
@@ -21,7 +30,8 @@ public sealed record CreateOperationRequest(
     decimal NormPerHour,
     decimal KpiWeight = 1.000m,
     bool IsPacking = false,
-    bool IsFinalSale = false);
+    bool IsFinalSale = false,
+    int? SequenceOrder = null);
 
 public sealed record CreatePalletRequest(
     string QrCode,

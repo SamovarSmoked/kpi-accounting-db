@@ -235,7 +235,7 @@ internal sealed class KpiPostgresCli
         var shift = await _repository.GetActiveShiftAsync();
         var employees = (await _repository.GetEmployeesAsync()).ToDictionary(employee => employee.Id);
         var operations = (await _repository.GetOperationsAsync()).ToDictionary(operation => operation.Id);
-        var hoursWorked = Math.Max(1m, (decimal)(DateTimeOffset.UtcNow - shift.StartedAt).TotalHours);
+        var hoursWorked = EarnedHoursCalculator.CalculateElapsedShiftHours(shift.StartedAt, DateTimeOffset.UtcNow);
 
         if (commandTokens.Length >= 2)
         {

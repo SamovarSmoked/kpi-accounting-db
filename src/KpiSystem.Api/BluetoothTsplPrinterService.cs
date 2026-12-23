@@ -56,6 +56,12 @@ public sealed class BluetoothTsplPrinterService
     private const ushort AfBth = 32;
     private const int SockStream = 1;
     private const int BthProtoRfcomm = 3;
+    private const int SolSocket = 0xFFFF;
+    private const int SoSndTimeo = 0x1005;
+    private const int SoRcvTimeo = 0x1006;
+    private const int SocketTimeoutMs = 5000;
+    private const int SdSend = 1;
+    public const int MaxTsplLength = 8192;
     private static readonly IntPtr InvalidSocket = new(-1);
     private static readonly Guid SerialPortProfileGuid = new("00001101-0000-1000-8000-00805f9b34fb");
 
@@ -83,11 +89,17 @@ public sealed class BluetoothTsplPrinterService
             return new TsplPrintResult(false, 0, "Порожній вміст TSPL-етикетки.");
         }
 
+        if (tsplContent.Length > MaxTsplLength)
+        {
+            return new TsplPrintResult(false, 0, $"Перевищено максимальний розмір TSPL ({MaxTsplLength} символів).");
+        }
+
         var payload = Encoding.ASCII.GetBytes(tsplContent);
         await _printLock.WaitAsync(cancellationToken);
         try
         {
-            return await Task.Run(() => SendViaWinsockRfcomm(bluetoothAddress, payload), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            return await Task.Run(() => SendViaWinsockRfcomm(bluetoothAddress, payload, cancellationToken), cancellationToken);
         }
         finally
         {
@@ -95,7 +107,7 @@ public sealed class BluetoothTsplPrinterService
         }
     }
 
-    private static TsplPrintResult SendViaWinsockRfcomm(ulong bluetoothAddress, byte[] payload)
+    private static TsplPrintResult SendViaWinsockRfcomm(ulong bluetoothAddress, byte[] payload, CancellationToken cancellationToken)
     {
         var startupResult = WSAStartup(0x0202, out _);
         if (startupResult != 0)
@@ -125,6 +137,10 @@ public sealed class BluetoothTsplPrinterService
 
                 try
                 {
+                    var timeoutMs = SocketTimeoutMs;
+                    setsockopt(socketHandle, SolSocket, SoSndTimeo, ref timeoutMs, sizeof(int));
+                    setsockopt(socketHandle, SolSocket, SoRcvTimeo, ref timeoutMs, sizeof(int));
+
                     var sockAddr = new SockAddrBth
                     {
                         AddressFamily = AfBth,
@@ -142,6 +158,7 @@ public sealed class BluetoothTsplPrinterService
                     var totalSent = 0;
                     while (totalSent < payload.Length)
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         var remaining = payload.Length - totalSent;
                         var chunk = new byte[remaining];
                         Buffer.BlockCopy(payload, totalSent, chunk, 0, remaining);
@@ -157,7 +174,8 @@ public sealed class BluetoothTsplPrinterService
                         totalSent += sent;
                     }
 
-                    Thread.Sleep(500);
+                    shutdown(socketHandle, SdSend);
+                    Thread.Sleep(150);
                     return new TsplPrintResult(true, totalSent, null);
                 }
                 finally
@@ -217,6 +235,12 @@ public sealed class BluetoothTsplPrinterService
 
     [DllImport("ws2_32.dll", SetLastError = true)]
     private static extern int send(IntPtr s, byte[] buf, int len, int flags);
+
+    [DllImport("ws2_32.dll", SetLastError = true)]
+    private static extern int setsockopt(IntPtr s, int level, int optname, ref int optval, int optlen);
+
+    [DllImport("ws2_32.dll", SetLastError = true)]
+    private static extern int shutdown(IntPtr s, int how);
 
     [DllImport("ws2_32.dll", SetLastError = true)]
     private static extern int closesocket(IntPtr s);
