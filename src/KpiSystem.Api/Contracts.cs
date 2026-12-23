@@ -24,6 +24,28 @@ public sealed record CreateEmployeeRequest(
     int? DefaultShiftId = null,
     string RoleTitle = "Оператор");
 
+public sealed record CreateWorkstationTypeRequest(
+    string Code,
+    string Name);
+
+public sealed record RouteStepInput(
+    int OperationId,
+    int StepOrder);
+
+public sealed record CreateProductRequest(
+    string Sku,
+    string Name,
+    decimal UnitCost,
+    decimal SalePrice,
+    IReadOnlyList<RouteStepInput>? RouteSteps = null);
+
+public sealed record UpdateProductRouteRequest(
+    IReadOnlyList<RouteStepInput> RouteSteps);
+
+public sealed record ProductWithRouteResponse(
+    Product Product,
+    IReadOnlyList<ProductRouteStep> RouteSteps);
+
 public sealed record CreateOperationRequest(
     string Code,
     string Name,
@@ -31,7 +53,8 @@ public sealed record CreateOperationRequest(
     decimal KpiWeight = 1.000m,
     bool IsPacking = false,
     bool IsFinalSale = false,
-    int? SequenceOrder = null);
+    int? SequenceOrder = null,
+    int? WorkstationTypeId = null);
 
 public sealed record CreatePalletRequest(
     string QrCode,

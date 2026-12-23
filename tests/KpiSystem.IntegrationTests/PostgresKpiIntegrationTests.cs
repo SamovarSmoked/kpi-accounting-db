@@ -229,4 +229,43 @@ public sealed class PostgresKpiIntegrationTests : IAsyncLifetime
         var allowedScan = await _engine.RecordPalletScanAsync("EMP-101", "OP-PCB", "PLT-GPU-0001");
         Assert.True(allowedScan.Success);
     }
+
+    [Fact]
+    public async Task CustomProductRoute_EnforcesPerProductSequence_AndRejectsForeignOperation()
+    {
+        var laserStation = await _repository.AddWorkstationTypeAsync("WS-LASER", "Лазерне гравіювання");
+        var laserOp = await _repository.AddOperationAsync("OP-LASER", "Лазерне маркування", 30m, 1.0m, sequenceOrder: 60, workstationTypeId: laserStation.Id);
+        var pcbOp = await _repository.GetOperationByCodeAsync("OP-PCB");
+        var packOp = await _repository.GetOperationByCodeAsync("OP-PACK");
+        var soldOp = await _repository.GetOperationByCodeAsync("OP-SOLD");
+
+        var routeSteps = new List<(int OperationId, int StepOrder)>
+        {
+            (pcbOp!.Id, 10),
+            (laserOp.Id, 20),
+            (packOp!.Id, 30),
+            (soldOp!.Id, 40)
+        };
+
+        var customProduct = await _repository.AddProductWithRouteAsync("GPU-CUSTOM-01", "Custom Mini GPU", 180m, 320m, routeSteps);
+        var pallet = await _repository.AddPalletAsync("PLT-CUST-001", customProduct.Id, 10m);
+
+        Assert.True((await _engine.RecordPalletScanAsync("EMP-101", "OP-PCB", pallet.QrCode)).Success);
+
+        var foreignStage = await _engine.RecordPalletScanAsync("EMP-103", "OP-COOL", pallet.QrCode);
+        Assert.False(foreignStage.Success);
+        Assert.Equal("ROUTE_VIOLATION", foreignStage.ErrorCode);
+
+        var skippedLaser = await _engine.RecordPalletScanAsync("EMP-107", "OP-PACK", pallet.QrCode);
+        Assert.False(skippedLaser.Success);
+        Assert.Equal("ROUTE_VIOLATION", skippedLaser.ErrorCode);
+
+        Assert.True((await _engine.RecordPalletScanAsync("EMP-105", "OP-LASER", pallet.QrCode)).Success);
+        Assert.True((await _engine.RecordPalletScanAsync("EMP-107", "OP-PACK", pallet.QrCode)).Success);
+
+        var soldOutcome = await _engine.RecordPalletScanAsync("EMP-108", "OP-SOLD", pallet.QrCode);
+        Assert.True(soldOutcome.Success);
+        Assert.NotNull(soldOutcome.Sale);
+        Assert.Equal(10m, soldOutcome.Sale!.SoldQty);
+    }
 }

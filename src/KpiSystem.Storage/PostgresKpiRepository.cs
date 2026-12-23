@@ -27,13 +27,18 @@ public interface IKpiRepository
     Task<Employee?> GetEmployeeByBadgeAsync(string badgeCode, CancellationToken cancellationToken = default);
     Task<Employee> AddEmployeeAsync(string badgeCode, string fullName, int? defaultShiftId, string roleTitle = "Оператор", CancellationToken cancellationToken = default);
     Task<Employee?> RegenerateEmployeeQrTokenAsync(int employeeId, string newQrToken, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<WorkstationType>> GetWorkstationTypesAsync(CancellationToken cancellationToken = default);
+    Task<WorkstationType> AddWorkstationTypeAsync(string code, string name, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Operation>> GetOperationsAsync(CancellationToken cancellationToken = default);
     Task<Operation?> GetOperationByCodeAsync(string code, CancellationToken cancellationToken = default);
-    Task<Operation> AddOperationAsync(string code, string name, decimal normPerHour, decimal kpiWeight, bool isPacking = false, bool isFinalSale = false, int? sequenceOrder = null, CancellationToken cancellationToken = default);
+    Task<Operation> AddOperationAsync(string code, string name, decimal normPerHour, decimal kpiWeight, bool isPacking = false, bool isFinalSale = false, int? sequenceOrder = null, int? workstationTypeId = null, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Pallet>> GetPalletsAsync(CancellationToken cancellationToken = default);
     Task<Pallet?> GetPalletByQrAsync(string qrCode, CancellationToken cancellationToken = default);
     Task<Pallet> AddPalletAsync(string qrCode, int productId, decimal plannedQty, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Product>> GetProductsAsync(CancellationToken cancellationToken = default);
+    Task<Product> AddProductWithRouteAsync(string sku, string name, decimal unitCost, decimal salePrice, IReadOnlyList<(int OperationId, int StepOrder)>? routeSteps = null, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<ProductRouteStep>> GetProductRoutesAsync(int? productId = null, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<ProductRouteStep>?> SetProductRouteAsync(int productId, IReadOnlyList<(int OperationId, int StepOrder)> routeSteps, CancellationToken cancellationToken = default);
     Task<Product?> UpdateProductPriceAsync(string sku, decimal newSalePrice, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ShiftBoardRow>> GetShiftAggregatesAsync(int shiftId, CancellationToken cancellationToken = default);
     Task<long> InsertScanEventAsync(int shiftId, int employeeId, int operationId, int palletId, decimal goodQty, decimal defectQty, DateTimeOffset scannedAt, int operationVersion = 1, CancellationToken cancellationToken = default);
@@ -304,27 +309,74 @@ public sealed class PostgresKpiRepository : IKpiRepository
             cancellationToken: cancellationToken));
     }
 
-    public async Task<IReadOnlyList<Operation>> GetOperationsAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<WorkstationType>> GetWorkstationTypesAsync(CancellationToken cancellationToken = default)
     {
         const string sql = """
             SELECT
                 id AS Id,
                 code AS Code,
                 name AS Name,
-                sequence_order AS SequenceOrder,
-                norm_per_hour AS NormPerHour,
-                kpi_weight AS KpiWeight,
-                is_packing AS IsPacking,
-                is_final_sale AS IsFinalSale,
-                version AS Version,
-                is_active AS IsActive,
+                is_active AS IsActive
+            FROM workstation_types
+            ORDER BY id;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        var rows = await connection.QueryAsync<WorkstationType>(new CommandDefinition(sql, cancellationToken: cancellationToken));
+        return rows.AsList();
+    }
+
+    public async Task<WorkstationType> AddWorkstationTypeAsync(
+        string code,
+        string name,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            INSERT INTO workstation_types (code, name)
+            VALUES (UPPER(@Code), @Name)
+            RETURNING
+                id AS Id,
+                code AS Code,
+                name AS Name,
+                is_active AS IsActive;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleAsync<WorkstationType>(new CommandDefinition(
+            sql,
+            new
+            {
+                Code = code.Trim(),
+                Name = name.Trim()
+            },
+            cancellationToken: cancellationToken));
+    }
+
+    public async Task<IReadOnlyList<Operation>> GetOperationsAsync(CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT
+                op.id AS Id,
+                op.code AS Code,
+                op.name AS Name,
+                op.sequence_order AS SequenceOrder,
+                op.norm_per_hour AS NormPerHour,
+                op.kpi_weight AS KpiWeight,
+                op.is_packing AS IsPacking,
+                op.is_final_sale AS IsFinalSale,
+                op.version AS Version,
+                op.is_active AS IsActive,
                 CASE
-                    WHEN (rules_json->>'min_seconds_between_scans') ~ '^\d+$'
-                    THEN (rules_json->>'min_seconds_between_scans')::int
+                    WHEN (op.rules_json->>'min_seconds_between_scans') ~ '^\d+$'
+                    THEN (op.rules_json->>'min_seconds_between_scans')::int
                     ELSE NULL
-                END AS MinSecondsBetweenScans
-            FROM operations
-            ORDER BY sequence_order, id;
+                END AS MinSecondsBetweenScans,
+                op.workstation_type_id AS WorkstationTypeId,
+                wt.code AS WorkstationTypeCode,
+                wt.name AS WorkstationTypeName
+            FROM operations op
+            LEFT JOIN workstation_types wt ON wt.id = op.workstation_type_id
+            ORDER BY op.sequence_order, op.id;
             """;
 
         await using var connection = await OpenConnectionAsync(cancellationToken);
@@ -336,23 +388,27 @@ public sealed class PostgresKpiRepository : IKpiRepository
     {
         const string sql = """
             SELECT
-                id AS Id,
-                code AS Code,
-                name AS Name,
-                sequence_order AS SequenceOrder,
-                norm_per_hour AS NormPerHour,
-                kpi_weight AS KpiWeight,
-                is_packing AS IsPacking,
-                is_final_sale AS IsFinalSale,
-                version AS Version,
-                is_active AS IsActive,
+                op.id AS Id,
+                op.code AS Code,
+                op.name AS Name,
+                op.sequence_order AS SequenceOrder,
+                op.norm_per_hour AS NormPerHour,
+                op.kpi_weight AS KpiWeight,
+                op.is_packing AS IsPacking,
+                op.is_final_sale AS IsFinalSale,
+                op.version AS Version,
+                op.is_active AS IsActive,
                 CASE
-                    WHEN (rules_json->>'min_seconds_between_scans') ~ '^\d+$'
-                    THEN (rules_json->>'min_seconds_between_scans')::int
+                    WHEN (op.rules_json->>'min_seconds_between_scans') ~ '^\d+$'
+                    THEN (op.rules_json->>'min_seconds_between_scans')::int
                     ELSE NULL
-                END AS MinSecondsBetweenScans
-            FROM operations
-            WHERE UPPER(code) = UPPER(@Code)
+                END AS MinSecondsBetweenScans,
+                op.workstation_type_id AS WorkstationTypeId,
+                wt.code AS WorkstationTypeCode,
+                wt.name AS WorkstationTypeName
+            FROM operations op
+            LEFT JOIN workstation_types wt ON wt.id = op.workstation_type_id
+            WHERE UPPER(op.code) = UPPER(@Code)
             LIMIT 1;
             """;
 
@@ -369,35 +425,45 @@ public sealed class PostgresKpiRepository : IKpiRepository
         bool isPacking = false,
         bool isFinalSale = false,
         int? sequenceOrder = null,
+        int? workstationTypeId = null,
         CancellationToken cancellationToken = default)
     {
         const string sql = """
-            INSERT INTO operations (code, name, sequence_order, norm_per_hour, kpi_weight, is_packing, is_final_sale)
-            VALUES (
-                UPPER(@Code),
-                @Name,
-                COALESCE(@SequenceOrder, (SELECT COALESCE(MAX(sequence_order), 0) + 10 FROM operations)),
-                @NormPerHour,
-                @KpiWeight,
-                @IsPacking,
-                @IsFinalSale
+            WITH inserted AS (
+                INSERT INTO operations (code, name, sequence_order, norm_per_hour, kpi_weight, workstation_type_id, is_packing, is_final_sale)
+                VALUES (
+                    UPPER(@Code),
+                    @Name,
+                    COALESCE(@SequenceOrder, (SELECT COALESCE(MAX(sequence_order), 0) + 10 FROM operations)),
+                    @NormPerHour,
+                    @KpiWeight,
+                    @WorkstationTypeId,
+                    @IsPacking,
+                    @IsFinalSale
+                )
+                RETURNING *
             )
-            RETURNING
-                id AS Id,
-                code AS Code,
-                name AS Name,
-                sequence_order AS SequenceOrder,
-                norm_per_hour AS NormPerHour,
-                kpi_weight AS KpiWeight,
-                is_packing AS IsPacking,
-                is_final_sale AS IsFinalSale,
-                version AS Version,
-                is_active AS IsActive,
+            SELECT
+                op.id AS Id,
+                op.code AS Code,
+                op.name AS Name,
+                op.sequence_order AS SequenceOrder,
+                op.norm_per_hour AS NormPerHour,
+                op.kpi_weight AS KpiWeight,
+                op.is_packing AS IsPacking,
+                op.is_final_sale AS IsFinalSale,
+                op.version AS Version,
+                op.is_active AS IsActive,
                 CASE
-                    WHEN (rules_json->>'min_seconds_between_scans') ~ '^\d+$'
-                    THEN (rules_json->>'min_seconds_between_scans')::int
+                    WHEN (op.rules_json->>'min_seconds_between_scans') ~ '^\d+$'
+                    THEN (op.rules_json->>'min_seconds_between_scans')::int
                     ELSE NULL
-                END AS MinSecondsBetweenScans;
+                END AS MinSecondsBetweenScans,
+                op.workstation_type_id AS WorkstationTypeId,
+                wt.code AS WorkstationTypeCode,
+                wt.name AS WorkstationTypeName
+            FROM inserted op
+            LEFT JOIN workstation_types wt ON wt.id = op.workstation_type_id;
             """;
 
         await using var connection = await OpenConnectionAsync(cancellationToken);
@@ -410,6 +476,7 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 SequenceOrder = sequenceOrder,
                 NormPerHour = normPerHour,
                 KpiWeight = kpiWeight,
+                WorkstationTypeId = workstationTypeId,
                 IsPacking = isPacking,
                 IsFinalSale = isFinalSale
             },
@@ -509,6 +576,166 @@ public sealed class PostgresKpiRepository : IKpiRepository
         await using var connection = await OpenConnectionAsync(cancellationToken);
         var rows = await connection.QueryAsync<Product>(new CommandDefinition(sql, cancellationToken: cancellationToken));
         return rows.AsList();
+    }
+
+    public async Task<Product> AddProductWithRouteAsync(
+        string sku,
+        string name,
+        decimal unitCost,
+        decimal salePrice,
+        IReadOnlyList<(int OperationId, int StepOrder)>? routeSteps = null,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        const string insertProductSql = """
+            INSERT INTO products (sku, name, unit_cost, sale_price)
+            VALUES (UPPER(@Sku), @Name, @UnitCost, @SalePrice)
+            RETURNING
+                id AS Id,
+                sku AS Sku,
+                name AS Name,
+                unit_cost AS UnitCost,
+                sale_price AS SalePrice;
+            """;
+
+        var product = await connection.QuerySingleAsync<Product>(new CommandDefinition(
+            insertProductSql,
+            new
+            {
+                Sku = sku.Trim(),
+                Name = name.Trim(),
+                UnitCost = unitCost,
+                SalePrice = salePrice
+            },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        if (routeSteps is { Count: > 0 })
+        {
+            const string insertStepSql = """
+                INSERT INTO product_routes (product_id, operation_id, step_order)
+                VALUES (@ProductId, @OperationId, @StepOrder);
+                """;
+
+            foreach (var (operationId, stepOrder) in routeSteps.OrderBy(step => step.StepOrder))
+            {
+                await connection.ExecuteAsync(new CommandDefinition(
+                    insertStepSql,
+                    new
+                    {
+                        ProductId = product.Id,
+                        OperationId = operationId,
+                        StepOrder = stepOrder
+                    },
+                    transaction: transaction,
+                    cancellationToken: cancellationToken));
+            }
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return product;
+    }
+
+    public async Task<IReadOnlyList<ProductRouteStep>> GetProductRoutesAsync(
+        int? productId = null,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT
+                pr.id AS Id,
+                pr.product_id AS ProductId,
+                pr.operation_id AS OperationId,
+                pr.step_order AS StepOrder,
+                op.code AS OperationCode,
+                op.name AS OperationName,
+                op.workstation_type_id AS WorkstationTypeId,
+                wt.code AS WorkstationTypeCode,
+                wt.name AS WorkstationTypeName
+            FROM product_routes pr
+            JOIN operations op ON op.id = pr.operation_id
+            LEFT JOIN workstation_types wt ON wt.id = op.workstation_type_id
+            WHERE (@ProductId IS NULL OR pr.product_id = @ProductId)
+            ORDER BY pr.product_id, pr.step_order, pr.id;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        var rows = await connection.QueryAsync<ProductRouteStep>(
+            new CommandDefinition(sql, new { ProductId = productId }, cancellationToken: cancellationToken));
+        return rows.AsList();
+    }
+
+    public async Task<IReadOnlyList<ProductRouteStep>?> SetProductRouteAsync(
+        int productId,
+        IReadOnlyList<(int OperationId, int StepOrder)> routeSteps,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        var existingId = await connection.ExecuteScalarAsync<int?>(new CommandDefinition(
+            "SELECT id FROM products WHERE id = @ProductId FOR UPDATE;",
+            new { ProductId = productId },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        if (!existingId.HasValue)
+        {
+            return null;
+        }
+
+        await connection.ExecuteAsync(new CommandDefinition(
+            "DELETE FROM product_routes WHERE product_id = @ProductId;",
+            new { ProductId = productId },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        const string insertStepSql = """
+            INSERT INTO product_routes (product_id, operation_id, step_order)
+            VALUES (@ProductId, @OperationId, @StepOrder);
+            """;
+
+        foreach (var (operationId, stepOrder) in routeSteps.OrderBy(step => step.StepOrder))
+        {
+            await connection.ExecuteAsync(new CommandDefinition(
+                insertStepSql,
+                new
+                {
+                    ProductId = productId,
+                    OperationId = operationId,
+                    StepOrder = stepOrder
+                },
+                transaction: transaction,
+                cancellationToken: cancellationToken));
+        }
+
+        const string selectSql = """
+            SELECT
+                pr.id AS Id,
+                pr.product_id AS ProductId,
+                pr.operation_id AS OperationId,
+                pr.step_order AS StepOrder,
+                op.code AS OperationCode,
+                op.name AS OperationName,
+                op.workstation_type_id AS WorkstationTypeId,
+                wt.code AS WorkstationTypeCode,
+                wt.name AS WorkstationTypeName
+            FROM product_routes pr
+            JOIN operations op ON op.id = pr.operation_id
+            LEFT JOIN workstation_types wt ON wt.id = op.workstation_type_id
+            WHERE pr.product_id = @ProductId
+            ORDER BY pr.step_order, pr.id;
+            """;
+
+        var steps = (await connection.QueryAsync<ProductRouteStep>(new CommandDefinition(
+            selectSql,
+            new { ProductId = productId },
+            transaction: transaction,
+            cancellationToken: cancellationToken))).AsList();
+
+        await transaction.CommitAsync(cancellationToken);
+        return steps;
     }
 
     public async Task<Product?> UpdateProductPriceAsync(string sku, decimal newSalePrice, CancellationToken cancellationToken = default)
@@ -702,35 +929,87 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 null);
         }
 
-        const string nextOperationSql = """
-            SELECT
-                id AS Id,
-                code AS Code,
-                name AS Name,
-                sequence_order AS SequenceOrder,
-                norm_per_hour AS NormPerHour,
-                kpi_weight AS KpiWeight,
-                is_packing AS IsPacking,
-                is_final_sale AS IsFinalSale,
-                version AS Version,
-                is_active AS IsActive,
-                CASE
-                    WHEN (rules_json->>'min_seconds_between_scans') ~ '^\d+$'
-                    THEN (rules_json->>'min_seconds_between_scans')::int
-                    ELSE NULL
-                END AS MinSecondsBetweenScans
-            FROM operations
-            WHERE is_active = TRUE
-              AND sequence_order > @LastCompletedOrder
-            ORDER BY sequence_order ASC, id ASC
-            LIMIT 1;
-            """;
-
-        var nextOperation = await connection.QuerySingleOrDefaultAsync<Operation>(new CommandDefinition(
-            nextOperationSql,
-            new { pallet.LastCompletedOrder },
+        var hasCustomRoute = await connection.ExecuteScalarAsync<bool>(new CommandDefinition(
+            "SELECT EXISTS (SELECT 1 FROM product_routes WHERE product_id = @ProductId);",
+            new { pallet.ProductId },
             transaction: transaction,
             cancellationToken: cancellationToken));
+
+        Operation? nextOperation;
+        if (hasCustomRoute)
+        {
+            const string nextCustomOperationSql = """
+                SELECT
+                    op.id AS Id,
+                    op.code AS Code,
+                    op.name AS Name,
+                    pr.step_order AS SequenceOrder,
+                    op.norm_per_hour AS NormPerHour,
+                    op.kpi_weight AS KpiWeight,
+                    op.is_packing AS IsPacking,
+                    op.is_final_sale AS IsFinalSale,
+                    op.version AS Version,
+                    op.is_active AS IsActive,
+                    CASE
+                        WHEN (op.rules_json->>'min_seconds_between_scans') ~ '^\d+$'
+                        THEN (op.rules_json->>'min_seconds_between_scans')::int
+                        ELSE NULL
+                    END AS MinSecondsBetweenScans,
+                    op.workstation_type_id AS WorkstationTypeId,
+                    wt.code AS WorkstationTypeCode,
+                    wt.name AS WorkstationTypeName
+                FROM product_routes pr
+                JOIN operations op ON op.id = pr.operation_id
+                LEFT JOIN workstation_types wt ON wt.id = op.workstation_type_id
+                WHERE pr.product_id = @ProductId
+                  AND op.is_active = TRUE
+                  AND pr.step_order > @LastCompletedOrder
+                ORDER BY pr.step_order ASC
+                LIMIT 1;
+                """;
+
+            nextOperation = await connection.QuerySingleOrDefaultAsync<Operation>(new CommandDefinition(
+                nextCustomOperationSql,
+                new { pallet.ProductId, pallet.LastCompletedOrder },
+                transaction: transaction,
+                cancellationToken: cancellationToken));
+        }
+        else
+        {
+            const string nextOperationSql = """
+                SELECT
+                    op.id AS Id,
+                    op.code AS Code,
+                    op.name AS Name,
+                    op.sequence_order AS SequenceOrder,
+                    op.norm_per_hour AS NormPerHour,
+                    op.kpi_weight AS KpiWeight,
+                    op.is_packing AS IsPacking,
+                    op.is_final_sale AS IsFinalSale,
+                    op.version AS Version,
+                    op.is_active AS IsActive,
+                    CASE
+                        WHEN (op.rules_json->>'min_seconds_between_scans') ~ '^\d+$'
+                        THEN (op.rules_json->>'min_seconds_between_scans')::int
+                        ELSE NULL
+                    END AS MinSecondsBetweenScans,
+                    op.workstation_type_id AS WorkstationTypeId,
+                    wt.code AS WorkstationTypeCode,
+                    wt.name AS WorkstationTypeName
+                FROM operations op
+                LEFT JOIN workstation_types wt ON wt.id = op.workstation_type_id
+                WHERE op.is_active = TRUE
+                  AND op.sequence_order > @LastCompletedOrder
+                ORDER BY op.sequence_order ASC, op.id ASC
+                LIMIT 1;
+                """;
+
+            nextOperation = await connection.QuerySingleOrDefaultAsync<Operation>(new CommandDefinition(
+                nextOperationSql,
+                new { pallet.LastCompletedOrder },
+                transaction: transaction,
+                cancellationToken: cancellationToken));
+        }
 
         if (nextOperation is null || nextOperation.Id != operation.Id)
         {

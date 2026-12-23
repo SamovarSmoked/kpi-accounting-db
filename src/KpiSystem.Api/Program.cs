@@ -575,6 +575,40 @@ app.MapPost("/api/employees", async (
     }
 });
 
+app.MapGet("/api/workstation-types", async (IKpiRepository repository, CancellationToken cancellationToken) =>
+    Results.Ok(await repository.GetWorkstationTypesAsync(cancellationToken)));
+
+app.MapPost("/api/workstation-types", async (
+    HttpContext httpContext,
+    CreateWorkstationTypeRequest request,
+    IKpiRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    {
+        return UnauthorizedSupervisorResult();
+    }
+
+    if (string.IsNullOrWhiteSpace(request.Code) || string.IsNullOrWhiteSpace(request.Name))
+    {
+        return Results.BadRequest(new { error = "Code та Name є обов'язковими." });
+    }
+
+    try
+    {
+        var workstationType = await repository.AddWorkstationTypeAsync(
+            request.Code,
+            request.Name,
+            cancellationToken);
+
+        return Results.Created($"/api/workstation-types/{workstationType.Id}", workstationType);
+    }
+    catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+    {
+        return Results.Conflict(new { error = $"Тип робочого місця {request.Code} вже існує." });
+    }
+});
+
 app.MapGet("/api/operations", async (IKpiRepository repository, CancellationToken cancellationToken) =>
     Results.Ok(await repository.GetOperationsAsync(cancellationToken)));
 
@@ -607,6 +641,7 @@ app.MapPost("/api/operations", async (
             request.IsPacking,
             request.IsFinalSale,
             request.SequenceOrder,
+            request.WorkstationTypeId,
             cancellationToken);
 
         return Results.Created($"/api/operations/{operation.Id}", operation);
@@ -614,6 +649,10 @@ app.MapPost("/api/operations", async (
     catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
     {
         return Results.Conflict(new { error = $"Операція {request.Code} або вказаний порядок вже існує." });
+    }
+    catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.ForeignKeyViolation)
+    {
+        return Results.BadRequest(new { error = "Вказаний тип робочого місця не знайдено." });
     }
 });
 
@@ -658,6 +697,99 @@ app.MapPost("/api/pallets", async (
 
 app.MapGet("/api/products", async (IKpiRepository repository, CancellationToken cancellationToken) =>
     Results.Ok(await repository.GetProductsAsync(cancellationToken)));
+
+app.MapGet("/api/products/routes", async (
+    int? productId,
+    IKpiRepository repository,
+    CancellationToken cancellationToken) =>
+    Results.Ok(await repository.GetProductRoutesAsync(productId, cancellationToken)));
+
+app.MapPost("/api/products", async (
+    HttpContext httpContext,
+    CreateProductRequest request,
+    IKpiRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    {
+        return UnauthorizedSupervisorResult();
+    }
+
+    if (string.IsNullOrWhiteSpace(request.Sku) ||
+        string.IsNullOrWhiteSpace(request.Name) ||
+        request.UnitCost < 0m ||
+        request.SalePrice < 0m)
+    {
+        return Results.BadRequest(new { error = "Sku, Name, UnitCost >= 0 та SalePrice >= 0 є обов'язковими." });
+    }
+
+    var routeSteps = (request.RouteSteps ?? [])
+        .Select(step => (step.OperationId, step.StepOrder))
+        .ToList();
+
+    if (routeSteps.Count > 0)
+    {
+        var operations = await repository.GetOperationsAsync(cancellationToken);
+        var operationsById = operations.ToDictionary(operation => operation.Id);
+        var validation = ProductRouteValidator.Validate(routeSteps, operationsById);
+        if (!validation.IsValid)
+        {
+            return Results.BadRequest(new { error = validation.ErrorMessage });
+        }
+    }
+
+    try
+    {
+        var created = await repository.AddProductWithRouteAsync(
+            request.Sku,
+            request.Name,
+            request.UnitCost,
+            request.SalePrice,
+            routeSteps,
+            cancellationToken);
+
+        var createdSteps = await repository.GetProductRoutesAsync(created.Id, cancellationToken);
+        return Results.Created($"/api/products/{created.Id}", new ProductWithRouteResponse(created, createdSteps));
+    }
+    catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+    {
+        return Results.Conflict(new { error = $"Виріб із SKU {request.Sku} вже існує." });
+    }
+    catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.ForeignKeyViolation)
+    {
+        return Results.BadRequest(new { error = "Одну з операцій маршруту не знайдено." });
+    }
+});
+
+app.MapPut("/api/products/{id:int}/route", async (
+    HttpContext httpContext,
+    int id,
+    UpdateProductRouteRequest request,
+    IKpiRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    {
+        return UnauthorizedSupervisorResult();
+    }
+
+    var routeSteps = (request.RouteSteps ?? [])
+        .Select(step => (step.OperationId, step.StepOrder))
+        .ToList();
+
+    var operations = await repository.GetOperationsAsync(cancellationToken);
+    var operationsById = operations.ToDictionary(operation => operation.Id);
+    var validation = ProductRouteValidator.Validate(routeSteps, operationsById);
+    if (!validation.IsValid)
+    {
+        return Results.BadRequest(new { error = validation.ErrorMessage });
+    }
+
+    var updatedSteps = await repository.SetProductRouteAsync(id, routeSteps, cancellationToken);
+    return updatedSteps is null
+        ? Results.NotFound(new { error = $"Виріб #{id} не знайдено." })
+        : Results.Ok(updatedSteps);
+});
 
 app.MapPatch("/api/products/{sku}/price", async (
     HttpContext httpContext,

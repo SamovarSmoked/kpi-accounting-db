@@ -197,6 +197,70 @@ public sealed class ApiIntegrationTests : IAsyncLifetime
         Assert.Empty(board.Rows);
     }
 
+    [Fact]
+    public async Task ProductAndWorkstationTypeEndpoints_RequireSupervisorPin_AndCreateCustomRoute()
+    {
+        var unauthWs = await _client.PostAsJsonAsync(
+            "/api/workstation-types",
+            new CreateWorkstationTypeRequest("WS-LASER", "Лазер"));
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthWs.StatusCode);
+
+        var unauthProduct = await _client.PostAsJsonAsync(
+            "/api/products",
+            new CreateProductRequest("GPU-NEW", "New GPU", 100m, 200m));
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthProduct.StatusCode);
+
+        using var wsRequest = new HttpRequestMessage(HttpMethod.Post, "/api/workstation-types")
+        {
+            Content = JsonContent.Create(new CreateWorkstationTypeRequest("WS-LASER", "Лазерне гравіювання"))
+        };
+        wsRequest.Headers.Add("X-Supervisor-Pin", SupervisorPin);
+        var wsResponse = await _client.SendAsync(wsRequest);
+        Assert.Equal(HttpStatusCode.Created, wsResponse.StatusCode);
+        var createdWs = await wsResponse.Content.ReadFromJsonAsync<WorkstationType>();
+        Assert.NotNull(createdWs);
+
+        using var opRequest = new HttpRequestMessage(HttpMethod.Post, "/api/operations")
+        {
+            Content = JsonContent.Create(new CreateOperationRequest("OP-LASER", "Гравіювання", 30m, 1.0m, WorkstationTypeId: createdWs!.Id))
+        };
+        opRequest.Headers.Add("X-Supervisor-Pin", SupervisorPin);
+        var opResponse = await _client.SendAsync(opRequest);
+        Assert.Equal(HttpStatusCode.Created, opResponse.StatusCode);
+        var createdOp = await opResponse.Content.ReadFromJsonAsync<Operation>();
+        Assert.Equal(createdWs.Id, createdOp!.WorkstationTypeId);
+
+        var operations = await _client.GetFromJsonAsync<List<Operation>>("/api/operations");
+        var packOp = operations!.Single(op => op.Code == "OP-PACK");
+        var soldOp = operations!.Single(op => op.Code == "OP-SOLD");
+
+        using var productRequest = new HttpRequestMessage(HttpMethod.Post, "/api/products")
+        {
+            Content = JsonContent.Create(new CreateProductRequest(
+                "GPU-ROUTE-1",
+                "Route Test GPU",
+                150m,
+                290m,
+                [
+                    new RouteStepInput(createdOp.Id, 10),
+                    new RouteStepInput(packOp.Id, 20),
+                    new RouteStepInput(soldOp.Id, 30)
+                ]))
+        };
+        productRequest.Headers.Add("X-Supervisor-Pin", SupervisorPin);
+        var productResponse = await _client.SendAsync(productRequest);
+        Assert.Equal(HttpStatusCode.Created, productResponse.StatusCode);
+
+        var createdProduct = await productResponse.Content.ReadFromJsonAsync<ProductWithRouteResponse>();
+        Assert.NotNull(createdProduct);
+        Assert.Equal(3, createdProduct!.RouteSteps.Count);
+
+        var fetchedRoutes = await _client.GetFromJsonAsync<List<ProductRouteStep>>($"/api/products/routes?productId={createdProduct.Product.Id}");
+        Assert.NotNull(fetchedRoutes);
+        Assert.Equal("OP-LASER", fetchedRoutes![0].OperationCode);
+        Assert.Equal("WS-LASER", fetchedRoutes[0].WorkstationTypeCode);
+    }
+
     private async Task<string> GetEmployeeQrTokenAsync(string badgeCode)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, "/api/supervisor/employees");
