@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { WifiOff } from "lucide-react";
-import { kpiApi } from "./api/kpiApi";
-import { TopNavBar } from "./components/TopNavBar";
+import { kpiApi, setRolePin } from "./api/kpiApi";
+import { RoleHeaderBar } from "./components/RoleHeaderBar";
+import { useAppRoute } from "./hooks/useAppRoute";
 import { useKpiHub } from "./hooks/useKpiHub";
 import type {
-  ActiveView,
   AuxiliaryTask,
   AuxiliaryWorkLog,
   HealthResponse,
@@ -15,12 +15,13 @@ import type {
   ShiftBoardResponse,
   WorkstationType
 } from "./types/kpi";
+import { AdminView } from "./views/AdminView";
+import { KioskTerminalView } from "./views/KioskTerminalView";
 import { ShopBoardView } from "./views/ShopBoardView";
-import { SupervisorCabinetView } from "./views/SupervisorCabinetView";
-import { WorkerTerminalView } from "./views/WorkerTerminalView";
+import { SupervisorView } from "./views/SupervisorView";
 
 export function App() {
-  const [activeView, setActiveView] = useState<ActiveView>("worker");
+  const { route, navigate } = useAppRoute();
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [board, setBoard] = useState<ShiftBoardResponse | null>(null);
   const [operations, setOperations] = useState<Operation[]>([]);
@@ -33,43 +34,54 @@ export function App() {
   const [isLoading, setIsLoading] = useState(true);
   const [apiError, setApiError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [supervisorUnlocked, setSupervisorUnlocked] = useState(false);
+  const [adminUnlocked, setAdminUnlocked] = useState(false);
   const refreshTimerRef = useRef<number | null>(null);
 
   const loadCatalogs = useCallback(async () => {
     try {
-      const [operationsData, workstationTypesData, productsData, productRoutesData, tasksData] =
-        await Promise.all([
-          kpiApi.getOperations(),
-          kpiApi.getWorkstationTypes(),
-          kpiApi.getProducts(),
-          kpiApi.getProductRoutes(),
-          kpiApi.getAuxiliaryTasks()
-        ]);
+      const [operationsData, workstationTypesData, tasksData] = await Promise.all([
+        kpiApi.getOperations(),
+        kpiApi.getWorkstationTypes(),
+        kpiApi.getAuxiliaryTasks()
+      ]);
 
       setOperations(operationsData);
       setWorkstationTypes(workstationTypesData);
-      setProducts(productsData);
-      setProductRoutes(productRoutesData);
       setAuxiliaryTasks(tasksData);
+
+      if (route === "supervisor" || route === "admin") {
+        const [productsData, productRoutesData] = await Promise.all([
+          kpiApi.getProducts(),
+          kpiApi.getProductRoutes()
+        ]);
+        setProducts(productsData);
+        setProductRoutes(productRoutesData);
+      }
+
       setApiError(null);
     } catch {
       setApiError("Не вдалося підключитися до API / PostgreSQL. Перевірте, чи запущено сервер.");
     }
-  }, []);
+  }, [route]);
 
   const loadLiveState = useCallback(async () => {
     try {
-      const [healthData, boardData, palletsData, logsData] = await Promise.all([
+      const [healthData, boardData, logsData] = await Promise.all([
         kpiApi.getHealth(),
         kpiApi.getBoard(),
-        kpiApi.getPallets(),
         kpiApi.getAuxiliaryLogs()
       ]);
 
       setHealth(healthData);
       setBoard(boardData);
-      setPallets(palletsData);
       setAuxiliaryLogs(logsData);
+
+      if (route === "supervisor") {
+        const palletsData = await kpiApi.getPallets();
+        setPallets(palletsData);
+      }
+
       setApiError(null);
       setRefreshKey((previous) => previous + 1);
     } catch {
@@ -77,7 +89,7 @@ export function App() {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [route]);
 
   const loadAll = useCallback(async () => {
     await Promise.all([loadCatalogs(), loadLiveState()]);
@@ -114,15 +126,46 @@ export function App() {
 
   const employeeSummaries = board?.employeeSummaries ?? [];
 
+  if (route === "kiosk") {
+    return (
+      <KioskTerminalView
+        activeShift={board?.activeShift ?? null}
+        connectionState={connectionState}
+        operations={operations}
+        workstationTypes={workstationTypes}
+        auxiliaryTasks={auxiliaryTasks}
+        auxiliaryLogs={auxiliaryLogs}
+        employeeSummaries={employeeSummaries}
+        onRefresh={loadLiveState}
+        onNavigate={navigate}
+      />
+    );
+  }
+
+  const isCurrentRoleUnlocked =
+    (route === "supervisor" && supervisorUnlocked) || (route === "admin" && adminUnlocked);
+
+  const handleLockCurrentRole = () => {
+    if (route === "supervisor") {
+      setRolePin("supervisor", null);
+      setSupervisorUnlocked(false);
+    } else if (route === "admin") {
+      setRolePin("admin", null);
+      setAdminUnlocked(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
-      <TopNavBar
-        activeView={activeView}
-        onSelectView={setActiveView}
+      <RoleHeaderBar
+        route={route}
+        onNavigate={navigate}
         activeShift={board?.activeShift ?? null}
         timeBoxPolicy={health?.timeBoxPolicy ?? null}
         connectionState={connectionState}
         pendingApprovalCount={pendingApprovalCount}
+        isRoleUnlocked={isCurrentRoleUnlocked}
+        onLockRole={handleLockCurrentRole}
       />
 
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
@@ -146,34 +189,38 @@ export function App() {
           <div className="flex items-center justify-center rounded-2xl border border-slate-800 bg-slate-900 py-16 text-sm text-slate-400">
             Завантаження даних зміни...
           </div>
-        ) : activeView === "worker" ? (
-          <WorkerTerminalView
-            operations={operations}
-            workstationTypes={workstationTypes}
-            pallets={pallets}
-            auxiliaryTasks={auxiliaryTasks}
-            auxiliaryLogs={auxiliaryLogs}
-            employeeSummaries={employeeSummaries}
-            onRefresh={loadLiveState}
-          />
-        ) : activeView === "board" ? (
+        ) : route === "tv" ? (
           <ShopBoardView
             activeShift={board?.activeShift ?? null}
             rows={board?.rows ?? []}
             salesSummary={board?.salesSummary ?? null}
             employeeSummaries={employeeSummaries}
           />
-        ) : (
-          <SupervisorCabinetView
-            operations={operations}
-            workstationTypes={workstationTypes}
-            productRoutes={productRoutes}
+        ) : route === "supervisor" ? (
+          <SupervisorView
+            activeShift={board?.activeShift ?? null}
             pallets={pallets}
             products={products}
             auxiliaryTasks={auxiliaryTasks}
             auxiliaryLogs={auxiliaryLogs}
             refreshKey={refreshKey}
+            isUnlocked={supervisorUnlocked}
+            onUnlocked={() => setSupervisorUnlocked(true)}
+            onLocked={() => setSupervisorUnlocked(false)}
             onRefresh={loadAll}
+          />
+        ) : (
+          <AdminView
+            operations={operations}
+            workstationTypes={workstationTypes}
+            products={products}
+            productRoutes={productRoutes}
+            refreshKey={refreshKey}
+            isUnlocked={adminUnlocked}
+            onUnlocked={() => setAdminUnlocked(true)}
+            onLocked={() => setAdminUnlocked(false)}
+            onRefresh={loadAll}
+            onNavigate={navigate}
           />
         )}
       </main>

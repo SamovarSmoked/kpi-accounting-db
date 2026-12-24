@@ -1,4 +1,6 @@
-export type ActiveView = "worker" | "board" | "supervisor";
+export type AppRoute = "kiosk" | "supervisor" | "admin" | "tv";
+
+export type SystemRole = "worker" | "supervisor" | "admin" | "director";
 
 export type HubConnectionState = "connected" | "reconnecting" | "disconnected";
 
@@ -25,6 +27,7 @@ export interface Employee {
   defaultShiftId: number | null;
   roleTitle: string;
   isActive: boolean;
+  systemRole: SystemRole;
 }
 
 export interface WorkstationType {
@@ -216,6 +219,58 @@ export interface CreateEmployeePayload {
   fullName: string;
   defaultShiftId: number | null;
   roleTitle: string;
+  systemRole: SystemRole;
+}
+
+export interface UpdateEmployeeRolePayload {
+  systemRole: SystemRole;
+  isActive?: boolean;
+  roleTitle?: string;
+}
+
+export interface VerifyRoleResponse {
+  authorized: boolean;
+  role: SystemRole;
+}
+
+export interface HourlyScanBucket {
+  hourStart: string;
+  goodQty: number;
+  defectQty: number;
+  scansCount: number;
+}
+
+export interface PalletStatusSummary {
+  inProduction: number;
+  packed: number;
+  sold: number;
+  scrapped: number;
+}
+
+export interface OperationThroughputDto {
+  operationId: number;
+  operationCode: string;
+  operationName: string;
+  goodQty: number;
+  defectQty: number;
+  palletsCount: number;
+}
+
+export interface ShiftAnalyticsResponse {
+  activeShift: Shift;
+  elapsedShiftHours: number;
+  standardShiftHours: number;
+  overallEfficiency: number;
+  overallQualityFactor: number;
+  totalGoodQty: number;
+  totalDefectQty: number;
+  totalEarnedHours: number;
+  activeWorkersCount: number;
+  palletStatuses: PalletStatusSummary;
+  hourlyBuckets: HourlyScanBucket[];
+  operationBreakdown: OperationThroughputDto[];
+  employeePerformance: EmployeePayrollRowDto[];
+  salesSummary: SalesSummary;
 }
 
 export interface CreateWorkstationTypePayload {

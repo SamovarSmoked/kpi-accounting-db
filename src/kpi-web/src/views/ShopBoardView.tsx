@@ -37,8 +37,13 @@ export function ShopBoardView({
   const totals = useMemo(() => {
     const goodQty = rows.reduce((acc, row) => acc + row.goodQty, 0);
     const defectQty = rows.reduce((acc, row) => acc + row.defectQty, 0);
-    return { goodQty, defectQty };
-  }, [rows]);
+    const avgEfficiency =
+      employeeSummaries.length > 0
+        ? employeeSummaries.reduce((acc, item) => acc + item.summary.shiftEfficiency, 0) /
+          employeeSummaries.length
+        : 0;
+    return { goodQty, defectQty, avgEfficiency };
+  }, [rows, employeeSummaries]);
 
   const sortedSummaries = useMemo(
     () =>
@@ -67,6 +72,9 @@ export function ShopBoardView({
           </div>
           <div className="mt-2 text-2xl font-bold tabular-nums text-white">
             {employeeSummaries.length}
+          </div>
+          <div className="text-[11px] tabular-nums text-sky-300">
+            Сер. ККД: {(totals.avgEfficiency * 100).toFixed(1)}%
           </div>
         </div>
         <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">

@@ -17,38 +17,56 @@ import type {
   RouteStepInput,
   ScanOutcome,
   Shift,
+  ShiftAnalyticsResponse,
   ShiftBoardResponse,
   ShiftPayrollResponse,
   TsplPrinterStatusResponse,
   TsplPrintResponse,
+  UpdateEmployeeRolePayload,
+  VerifyRoleResponse,
   WorkstationType
 } from "../types/kpi";
 
-const SUPERVISOR_PIN_STORAGE_KEY = "kpi.supervisorPin";
+export type AuthRole = "supervisor" | "admin";
 
-export function getSupervisorPin(): string {
+const ROLE_PIN_KEYS: Record<AuthRole, string> = {
+  supervisor: "kpi.supervisorPin",
+  admin: "kpi.adminPin"
+};
+
+export function getRolePin(role: AuthRole): string {
   try {
-    return window.sessionStorage.getItem(SUPERVISOR_PIN_STORAGE_KEY) ?? "";
+    return window.sessionStorage.getItem(ROLE_PIN_KEYS[role]) ?? "";
   } catch {
     return "";
   }
 }
 
-export function setSupervisorPin(pin: string | null): void {
+export function setRolePin(role: AuthRole, pin: string | null): void {
   try {
     if (!pin) {
-      window.sessionStorage.removeItem(SUPERVISOR_PIN_STORAGE_KEY);
+      window.sessionStorage.removeItem(ROLE_PIN_KEYS[role]);
     } else {
-      window.sessionStorage.setItem(SUPERVISOR_PIN_STORAGE_KEY, pin);
+      window.sessionStorage.setItem(ROLE_PIN_KEYS[role], pin);
     }
   } catch {
     return;
   }
 }
 
-function supervisorHeaders(): Record<string, string> {
-  const pin = getSupervisorPin();
-  return pin ? { "X-Supervisor-Pin": pin } : {};
+function authHeaders(role: AuthRole): Record<string, string> {
+  if (role === "admin") {
+    const adminPin = getRolePin("admin");
+    return adminPin ? { "X-Admin-Pin": adminPin } : {};
+  }
+
+  const supervisorPin = getRolePin("supervisor");
+  if (supervisorPin) {
+    return { "X-Supervisor-Pin": supervisorPin };
+  }
+
+  const adminPin = getRolePin("admin");
+  return adminPin ? { "X-Admin-Pin": adminPin } : {};
 }
 
 export class ApiRequestError extends Error {
@@ -104,16 +122,22 @@ export const kpiApi = {
     return requestJson<ShiftBoardResponse>("/api/board");
   },
 
-  verifySupervisorPin(pin: string): Promise<{ authorized: boolean }> {
-    return requestJson<{ authorized: boolean }>("/api/supervisor/verify", {
+  verifyRolePin(pin: string, requiredRole: AuthRole): Promise<VerifyRoleResponse> {
+    return requestJson<VerifyRoleResponse>("/api/auth/verify", {
       method: "POST",
-      body: JSON.stringify({ pin })
+      body: JSON.stringify({ pin, requiredRole })
     });
   },
 
-  getSupervisorEmployees(): Promise<Employee[]> {
+  getSupervisorEmployees(role: AuthRole = "supervisor"): Promise<Employee[]> {
     return requestJson<Employee[]>("/api/supervisor/employees", {
-      headers: supervisorHeaders()
+      headers: authHeaders(role)
+    });
+  },
+
+  getShiftAnalytics(role: AuthRole = "supervisor"): Promise<ShiftAnalyticsResponse> {
+    return requestJson<ShiftAnalyticsResponse>("/api/analytics/shift", {
+      headers: authHeaders(role)
     });
   },
 
@@ -123,18 +147,22 @@ export const kpiApi = {
         ? `?baseHourlyRate=${encodeURIComponent(String(baseHourlyRate))}`
         : "";
     return requestJson<ShiftPayrollResponse>(`/api/payroll/shift${query}`, {
-      headers: supervisorHeaders()
+      headers: authHeaders("admin")
     });
-  },
-
-  getEmployees(): Promise<Employee[]> {
-    return requestJson<Employee[]>("/api/employees");
   },
 
   createEmployee(payload: CreateEmployeePayload): Promise<Employee> {
     return requestJson<Employee>("/api/employees", {
       method: "POST",
-      headers: supervisorHeaders(),
+      headers: authHeaders("admin"),
+      body: JSON.stringify(payload)
+    });
+  },
+
+  updateEmployeeRole(employeeId: number, payload: UpdateEmployeeRolePayload): Promise<Employee> {
+    return requestJson<Employee>(`/api/employees/${employeeId}/role`, {
+      method: "PATCH",
+      headers: authHeaders("admin"),
       body: JSON.stringify(payload)
     });
   },
@@ -142,7 +170,7 @@ export const kpiApi = {
   regenerateEmployeeQr(employeeId: number): Promise<Employee> {
     return requestJson<Employee>(`/api/employees/${employeeId}/regenerate-qr`, {
       method: "POST",
-      headers: supervisorHeaders()
+      headers: authHeaders("admin")
     });
   },
 
@@ -157,7 +185,7 @@ export const kpiApi = {
   createWorkstationType(payload: CreateWorkstationTypePayload): Promise<WorkstationType> {
     return requestJson<WorkstationType>("/api/workstation-types", {
       method: "POST",
-      headers: supervisorHeaders(),
+      headers: authHeaders("admin"),
       body: JSON.stringify(payload)
     });
   },
@@ -169,7 +197,7 @@ export const kpiApi = {
   createOperation(payload: CreateOperationPayload): Promise<Operation> {
     return requestJson<Operation>("/api/operations", {
       method: "POST",
-      headers: supervisorHeaders(),
+      headers: authHeaders("admin"),
       body: JSON.stringify(payload)
     });
   },
@@ -178,10 +206,10 @@ export const kpiApi = {
     return requestJson<Pallet[]>("/api/pallets");
   },
 
-  createPallet(payload: CreatePalletPayload): Promise<Pallet> {
+  createPallet(payload: CreatePalletPayload, role: AuthRole = "supervisor"): Promise<Pallet> {
     return requestJson<Pallet>("/api/pallets", {
       method: "POST",
-      headers: supervisorHeaders(),
+      headers: authHeaders(role),
       body: JSON.stringify(payload)
     });
   },
@@ -198,7 +226,7 @@ export const kpiApi = {
   createProduct(payload: CreateProductPayload): Promise<ProductWithRouteResponse> {
     return requestJson<ProductWithRouteResponse>("/api/products", {
       method: "POST",
-      headers: supervisorHeaders(),
+      headers: authHeaders("admin"),
       body: JSON.stringify(payload)
     });
   },
@@ -206,8 +234,16 @@ export const kpiApi = {
   updateProductRoute(productId: number, routeSteps: RouteStepInput[]): Promise<ProductRouteStep[]> {
     return requestJson<ProductRouteStep[]>(`/api/products/${productId}/route`, {
       method: "PUT",
-      headers: supervisorHeaders(),
+      headers: authHeaders("admin"),
       body: JSON.stringify({ routeSteps })
+    });
+  },
+
+  updateProductPrice(sku: string, salePrice: number): Promise<Product> {
+    return requestJson<Product>(`/api/products/${encodeURIComponent(sku)}/price`, {
+      method: "PATCH",
+      headers: authHeaders("admin"),
+      body: JSON.stringify({ salePrice })
     });
   },
 
@@ -269,18 +305,23 @@ export const kpiApi = {
     });
   },
 
-  approveAuxiliary(id: number, approvedBy: string, approve: boolean): Promise<AuxiliaryWorkLog> {
+  approveAuxiliary(
+    id: number,
+    approvedBy: string,
+    approve: boolean,
+    role: AuthRole = "supervisor"
+  ): Promise<AuxiliaryWorkLog> {
     return requestJson<AuxiliaryWorkLog>(`/api/auxiliary/${id}/approve`, {
       method: "POST",
-      headers: supervisorHeaders(),
+      headers: authHeaders(role),
       body: JSON.stringify({ approvedBy, approve })
     });
   },
 
-  switchToNextShift(): Promise<Shift> {
+  switchToNextShift(role: AuthRole = "supervisor"): Promise<Shift> {
     return requestJson<Shift>("/api/shifts/next", {
       method: "POST",
-      headers: supervisorHeaders()
+      headers: authHeaders(role)
     });
   },
 
@@ -288,10 +329,14 @@ export const kpiApi = {
     return requestJson<TsplPrinterStatusResponse>("/api/printers/tspl/status");
   },
 
-  printTsplViaServer(bluetoothMac: string, tsplContent: string): Promise<TsplPrintResponse> {
+  printTsplViaServer(
+    bluetoothMac: string,
+    tsplContent: string,
+    role: AuthRole = "supervisor"
+  ): Promise<TsplPrintResponse> {
     return requestJson<TsplPrintResponse>("/api/printers/tspl/print", {
       method: "POST",
-      headers: supervisorHeaders(),
+      headers: authHeaders(role),
       body: JSON.stringify({ bluetoothMac, tsplContent })
     });
   }
