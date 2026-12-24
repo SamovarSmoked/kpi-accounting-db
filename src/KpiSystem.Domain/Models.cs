@@ -15,6 +15,28 @@ public sealed record Shift(
     DateTimeOffset? EndedAt,
     bool IsActive);
 
+public static class SystemRoles
+{
+    public const string Worker = "worker";
+    public const string Supervisor = "supervisor";
+    public const string Admin = "admin";
+    public const string Director = "director";
+
+    public static bool IsValid(string? role) =>
+        role is Worker or Supervisor or Admin or Director;
+
+    public static string Normalize(string? role)
+    {
+        if (string.IsNullOrWhiteSpace(role))
+        {
+            return Worker;
+        }
+
+        var normalized = role.Trim().ToLowerInvariant();
+        return IsValid(normalized) ? normalized : string.Empty;
+    }
+}
+
 public sealed record Employee(
     int Id,
     string FullName,
@@ -22,7 +44,14 @@ public sealed record Employee(
     int? DefaultShiftId,
     string RoleTitle,
     bool IsActive = true,
-    string QrToken = "");
+    string QrToken = "",
+    string SystemRole = SystemRoles.Worker);
+
+public sealed record HourlyScanBucket(
+    DateTimeOffset HourStart,
+    decimal GoodQty,
+    decimal DefectQty,
+    int ScansCount);
 
 public sealed record WorkstationType(
     int Id,

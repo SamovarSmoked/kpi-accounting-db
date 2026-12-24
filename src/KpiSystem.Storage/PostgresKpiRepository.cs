@@ -25,7 +25,8 @@ public interface IKpiRepository
     Task<Shift> SwitchToNextShiftAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Employee>> GetEmployeesAsync(CancellationToken cancellationToken = default);
     Task<Employee?> GetEmployeeByBadgeAsync(string badgeCode, CancellationToken cancellationToken = default);
-    Task<Employee> AddEmployeeAsync(string badgeCode, string fullName, int? defaultShiftId, string roleTitle = "Оператор", CancellationToken cancellationToken = default);
+    Task<Employee> AddEmployeeAsync(string badgeCode, string fullName, int? defaultShiftId, string roleTitle = "Оператор", string systemRole = SystemRoles.Worker, CancellationToken cancellationToken = default);
+    Task<Employee?> UpdateEmployeeRoleAsync(int employeeId, string systemRole, bool? isActive = null, string? roleTitle = null, CancellationToken cancellationToken = default);
     Task<Employee?> RegenerateEmployeeQrTokenAsync(int employeeId, string newQrToken, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<WorkstationType>> GetWorkstationTypesAsync(CancellationToken cancellationToken = default);
     Task<WorkstationType> AddWorkstationTypeAsync(string code, string name, CancellationToken cancellationToken = default);
@@ -45,6 +46,7 @@ public interface IKpiRepository
     Task<AtomicScanResult> RecordPalletScanAtomicAsync(int shiftId, Employee employee, Operation operation, string palletQrCode, decimal defectQty, decimal? overrideGoodQty, DateTimeOffset scannedAt, CancellationToken cancellationToken = default);
     Task<SaleEntry?> GetSaleByScanEventIdAsync(long scanEventId, CancellationToken cancellationToken = default);
     Task<SalesSummary> GetSalesSummaryAsync(int? shiftId = null, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<HourlyScanBucket>> GetShiftHourlyStatsAsync(int shiftId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<AuxiliaryTask>> GetAuxiliaryTasksAsync(CancellationToken cancellationToken = default);
     Task<AuxiliaryTask?> GetAuxiliaryTaskByCodeAsync(string code, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<AuxiliaryWorkLog>> GetShiftAuxiliaryLogsAsync(int shiftId, int? employeeId = null, CancellationToken cancellationToken = default);
@@ -212,7 +214,8 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 default_shift_id AS DefaultShiftId,
                 role_title AS RoleTitle,
                 is_active AS IsActive,
-                qr_token AS QrToken
+                qr_token AS QrToken,
+                system_role AS SystemRole
             FROM employees
             ORDER BY id;
             """;
@@ -232,7 +235,8 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 default_shift_id AS DefaultShiftId,
                 role_title AS RoleTitle,
                 is_active AS IsActive,
-                qr_token AS QrToken
+                qr_token AS QrToken,
+                system_role AS SystemRole
             FROM employees
             WHERE UPPER(badge_code) = UPPER(@BadgeCode)
                OR UPPER(qr_token) = UPPER(@BadgeCode)
@@ -249,12 +253,19 @@ public sealed class PostgresKpiRepository : IKpiRepository
         string fullName,
         int? defaultShiftId,
         string roleTitle = "Оператор",
+        string systemRole = SystemRoles.Worker,
         CancellationToken cancellationToken = default)
     {
+        var normalizedRole = SystemRoles.Normalize(systemRole);
+        if (string.IsNullOrEmpty(normalizedRole))
+        {
+            throw new ArgumentException($"Unsupported system role: {systemRole}", nameof(systemRole));
+        }
+
         var qrToken = WorkerQrTokenGenerator.Generate(badgeCode);
         const string sql = """
-            INSERT INTO employees (full_name, badge_code, qr_token, default_shift_id, role_title)
-            VALUES (@FullName, UPPER(@BadgeCode), @QrToken, @DefaultShiftId, @RoleTitle)
+            INSERT INTO employees (full_name, badge_code, qr_token, default_shift_id, role_title, system_role)
+            VALUES (@FullName, UPPER(@BadgeCode), @QrToken, @DefaultShiftId, @RoleTitle, @SystemRole)
             RETURNING
                 id AS Id,
                 full_name AS FullName,
@@ -262,7 +273,8 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 default_shift_id AS DefaultShiftId,
                 role_title AS RoleTitle,
                 is_active AS IsActive,
-                qr_token AS QrToken;
+                qr_token AS QrToken,
+                system_role AS SystemRole;
             """;
 
         await using var connection = await OpenConnectionAsync(cancellationToken);
@@ -274,7 +286,52 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 BadgeCode = badgeCode.Trim(),
                 QrToken = qrToken,
                 DefaultShiftId = defaultShiftId,
-                RoleTitle = roleTitle
+                RoleTitle = roleTitle.Trim(),
+                SystemRole = normalizedRole
+            },
+            cancellationToken: cancellationToken));
+    }
+
+    public async Task<Employee?> UpdateEmployeeRoleAsync(
+        int employeeId,
+        string systemRole,
+        bool? isActive = null,
+        string? roleTitle = null,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedRole = SystemRoles.Normalize(systemRole);
+        if (string.IsNullOrEmpty(normalizedRole))
+        {
+            throw new ArgumentException($"Unsupported system role: {systemRole}", nameof(systemRole));
+        }
+
+        var trimmedTitle = string.IsNullOrWhiteSpace(roleTitle) ? null : roleTitle.Trim();
+        const string sql = """
+            UPDATE employees
+            SET system_role = @SystemRole,
+                is_active = COALESCE(@IsActive, is_active),
+                role_title = COALESCE(@RoleTitle, role_title)
+            WHERE id = @EmployeeId
+            RETURNING
+                id AS Id,
+                full_name AS FullName,
+                badge_code AS BadgeCode,
+                default_shift_id AS DefaultShiftId,
+                role_title AS RoleTitle,
+                is_active AS IsActive,
+                qr_token AS QrToken,
+                system_role AS SystemRole;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleOrDefaultAsync<Employee>(new CommandDefinition(
+            sql,
+            new
+            {
+                EmployeeId = employeeId,
+                SystemRole = normalizedRole,
+                IsActive = isActive,
+                RoleTitle = trimmedTitle
             },
             cancellationToken: cancellationToken));
     }
@@ -295,7 +352,8 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 default_shift_id AS DefaultShiftId,
                 role_title AS RoleTitle,
                 is_active AS IsActive,
-                qr_token AS QrToken;
+                qr_token AS QrToken,
+                system_role AS SystemRole;
             """;
 
         await using var connection = await OpenConnectionAsync(cancellationToken);
@@ -1664,6 +1722,30 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 ApprovedBy = approvedBy.Trim()
             },
             cancellationToken: cancellationToken));
+    }
+
+    public async Task<IReadOnlyList<HourlyScanBucket>> GetShiftHourlyStatsAsync(
+        int shiftId,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT
+                date_trunc('hour', scanned_at) AS HourStart,
+                COALESCE(SUM(good_qty), 0) AS GoodQty,
+                COALESCE(SUM(defect_qty), 0) AS DefectQty,
+                COUNT(*) FILTER (WHERE event_type = 'scan')::int AS ScansCount
+            FROM scan_events
+            WHERE shift_id = @ShiftId
+            GROUP BY date_trunc('hour', scanned_at)
+            ORDER BY HourStart;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        var rows = await connection.QueryAsync<HourlyScanBucket>(new CommandDefinition(
+            sql,
+            new { ShiftId = shiftId },
+            cancellationToken: cancellationToken));
+        return rows.AsList();
     }
 
     private async Task<NpgsqlConnection> OpenConnectionAsync(CancellationToken cancellationToken)

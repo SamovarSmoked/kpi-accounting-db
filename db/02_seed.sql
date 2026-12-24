@@ -25,6 +25,10 @@ INSERT INTO employees (full_name, badge_code, default_shift_id, role_title) VALU
     ('Денис Сидоренко',     'EMP-207', 2, 'Пакувальник'),
     ('Катерина Захаренко',  'EMP-208', 2, 'Логіст / Відвантаження');
 
+INSERT INTO employees (full_name, badge_code, default_shift_id, role_title, system_role) VALUES
+    ('Олег Самойленко', 'SUP-001', 1, 'Майстер зміни', 'supervisor'),
+    ('Ігор Кравчук',    'ADM-001', 1, 'Адміністратор системи', 'admin');
+
 INSERT INTO workstation_types (code, name) VALUES
     ('WS-SMT',  'Лінія SMT-монтажу'),
     ('WS-ASM',  'Дільниця механічної збірки'),

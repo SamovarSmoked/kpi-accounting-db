@@ -28,6 +28,8 @@ CREATE TABLE employees (
     qr_token         VARCHAR(128) UNIQUE NOT NULL DEFAULT ('KPIW:' || UPPER(SUBSTRING(MD5(RANDOM()::TEXT || CLOCK_TIMESTAMP()::TEXT) FROM 1 FOR 12))),
     default_shift_id INT          REFERENCES shifts(id),
     role_title       TEXT         NOT NULL DEFAULT 'Оператор',
+    system_role      VARCHAR(32)  NOT NULL DEFAULT 'worker'
+                     CHECK (system_role IN ('worker', 'supervisor', 'admin', 'director')),
     is_active        BOOLEAN      NOT NULL DEFAULT TRUE,
     created_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
