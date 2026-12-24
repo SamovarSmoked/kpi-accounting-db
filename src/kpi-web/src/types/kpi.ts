@@ -212,6 +212,8 @@ export interface CreateScanPayload {
   operationCode: string;
   palletQrCode: string;
   defectQty: number;
+  goodQty?: number;
+  defectReasonCode?: string;
 }
 
 export interface CreateEmployeePayload {
@@ -315,4 +317,98 @@ export interface TsplPrinterStatusResponse {
 export interface TsplPrintResponse {
   bytesSent: number;
   bluetoothMac: string;
+}
+
+export interface FactoryProfile {
+  presetName: string;
+  payPolicy: string;
+  shiftTimePolicy: string;
+  defectPolicy: string;
+  palletFlowPolicy: string;
+  scanRulePolicy: string;
+  enableRework: boolean;
+  allowPartialPalletScans: boolean;
+  requireDefectReason: boolean;
+  enablePersonalCheckIn: boolean;
+  enableShopDowntime: boolean;
+  enableScanReversal: boolean;
+}
+
+export interface RecentScanEvent {
+  id: number;
+  shiftId: number;
+  employeeId: number;
+  badgeCode: string;
+  employeeName: string;
+  operationId: number;
+  operationCode: string;
+  palletId: number;
+  palletQrCode: string;
+  goodQty: number;
+  defectQty: number;
+  eventType: string;
+  reversedEventId: number | null;
+  reasonCode: string | null;
+  scannedAt: string;
+  isReversed: boolean;
+}
+
+export interface ReverseScanResponse {
+  success: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  reversalEventId: number | null;
+  reversedEventId: number | null;
+  shiftId: number | null;
+}
+
+export interface EmployeeShiftAttendance {
+  id: number;
+  shiftId: number;
+  employeeId: number;
+  checkedInAt: string;
+  checkedOutAt: string | null;
+}
+
+export interface ShopDowntimeLog {
+  id: number;
+  shiftId: number;
+  workstationTypeId: number | null;
+  reasonCode: string;
+  reasonText: string;
+  startedAt: string;
+  endedAt: string | null;
+  startedBy: string;
+  endedBy: string | null;
+  status: string;
+}
+
+export interface StartDowntimePayload {
+  workstationTypeId: number | null;
+  reasonCode: string;
+  reasonText: string;
+  startedBy: string;
+}
+
+export interface ReworkQueueItem {
+  id: number;
+  palletId: number;
+  palletQrCode: string;
+  sourceScanEventId: number;
+  operationId: number;
+  operationCode: string;
+  qty: number;
+  defectReasonCode: string | null;
+  status: string;
+  resolvedBy: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface ReworkResolutionResponse {
+  success: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  item: ReworkQueueItem | null;
+  returnScanEventId: number | null;
 }

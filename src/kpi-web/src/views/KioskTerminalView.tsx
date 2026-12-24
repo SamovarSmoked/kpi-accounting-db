@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  LogIn,
   LogOut,
   Minus,
   Play,
@@ -21,9 +22,11 @@ import type {
   AuxiliaryWorkLog,
   Employee,
   EmployeePayrollRowDto,
+  FactoryProfile,
   HubConnectionState,
   Operation,
   Shift,
+  ShopDowntimeLog,
   WorkstationType
 } from "../types/kpi";
 import {
@@ -40,6 +43,20 @@ const INACTIVITY_TIMEOUT_MS = 30000;
 const FLASH_SUCCESS_MS = 2400;
 const FLASH_ERROR_MS = 3400;
 
+const DEFECT_REASON_OPTIONS = [
+  { code: "MATERIAL", label: "Матеріал" },
+  { code: "EQUIPMENT", label: "Обладнання" },
+  { code: "ASSEMBLY", label: "Збірка" },
+  { code: "OTHER", label: "Інше" }
+] as const;
+
+const DOWNTIME_REASON_LABELS: Record<string, string> = {
+  NO_MATERIAL: "Немає матеріалу",
+  EQUIPMENT_FAILURE: "Поломка обладнання",
+  POWER_OUTAGE: "Зникнення живлення",
+  CHANGEOVER: "Переналадка"
+};
+
 interface KioskTerminalViewProps {
   activeShift: Shift | null;
   connectionState: HubConnectionState;
@@ -48,6 +65,7 @@ interface KioskTerminalViewProps {
   auxiliaryTasks: AuxiliaryTask[];
   auxiliaryLogs: AuxiliaryWorkLog[];
   employeeSummaries: EmployeePayrollRowDto[];
+  refreshKey?: number;
   onRefresh: () => Promise<void>;
   onNavigate: (route: AppRoute) => void;
 }
@@ -95,6 +113,7 @@ export function KioskTerminalView({
   auxiliaryTasks,
   auxiliaryLogs,
   employeeSummaries,
+  refreshKey = 0,
   onRefresh,
   onNavigate
 }: KioskTerminalViewProps) {
@@ -114,10 +133,16 @@ export function KioskTerminalView({
     return saved === "" ? true : saved === "true";
   });
 
+  const [factoryProfile, setFactoryProfile] = useState<FactoryProfile | null>(null);
+  const [activeDowntimes, setActiveDowntimes] = useState<ShopDowntimeLog[]>([]);
   const [authorizedEmployee, setAuthorizedEmployee] = useState<Employee | null>(null);
   const [authorizedToken, setAuthorizedToken] = useState("");
   const [scanInput, setScanInput] = useState("");
   const [defectQty, setDefectQty] = useState(0);
+  const [defectReasonCode, setDefectReasonCode] = useState("");
+  const [defectModalError, setDefectModalError] = useState<string | null>(null);
+  const [partialGoodQtyInput, setPartialGoodQtyInput] = useState("");
+  const [attendanceFeedback, setAttendanceFeedback] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [flash, setFlash] = useState<FlashOverlayState | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -177,10 +202,44 @@ export function KioskTerminalView({
     }, 0);
   }, [showSettingsModal, showDefectModal, showAuxModal]);
 
+  useEffect(() => {
+    let active = true;
+    void kpiApi
+      .getFactoryProfile()
+      .then((profile) => {
+        if (active) {
+          setFactoryProfile(profile);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void kpiApi
+      .getActiveDowntime()
+      .then((logs) => {
+        if (active) {
+          setActiveDowntimes(logs);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [refreshKey]);
+
   const clearAuthorization = useCallback(() => {
     setAuthorizedEmployee(null);
     setAuthorizedToken("");
     setDefectQty(0);
+    setDefectReasonCode("");
+    setDefectModalError(null);
+    setPartialGoodQtyInput("");
+    setAttendanceFeedback(null);
     setShowDefectModal(false);
     setShowAuxModal(false);
     setSecondsLeft(INACTIVITY_TIMEOUT_MS / 1000);
@@ -313,6 +372,10 @@ export function KioskTerminalView({
           setAuthorizedEmployee(resolved);
           setAuthorizedToken(normalized);
           setDefectQty(0);
+          setDefectReasonCode("");
+          setDefectModalError(null);
+          setPartialGoodQtyInput("");
+          setAttendanceFeedback(null);
           bumpActivity();
           playFeedbackTone("badge");
         } catch (error) {
@@ -351,6 +414,31 @@ export function KioskTerminalView({
         return;
       }
 
+      if (factoryProfile?.requireDefectReason && defectQty > 0 && !defectReasonCode) {
+        setDefectModalError("Оберіть причину браку перед скануванням.");
+        setShowDefectModal(true);
+        showFlash({
+          tone: "error",
+          title: "ОБЕРІТЬ ПРИЧИНУ БРАКУ",
+          detail: "Вкажіть одну з 4 причин браку перед підтвердженням скану."
+        });
+        return;
+      }
+
+      let parsedPartialGoodQty: number | undefined;
+      if (factoryProfile?.allowPartialPalletScans && partialGoodQtyInput.trim() !== "") {
+        const candidate = Number(partialGoodQtyInput.trim());
+        if (!Number.isFinite(candidate) || candidate <= 0) {
+          showFlash({
+            tone: "error",
+            title: "ПЕРЕВІРТЕ КІЛЬКІСТЬ",
+            detail: "Часткова кількість годних має бути числом більше 0."
+          });
+          return;
+        }
+        parsedPartialGoodQty = candidate;
+      }
+
       bumpActivity();
       setIsSubmitting(true);
       try {
@@ -358,7 +446,9 @@ export function KioskTerminalView({
           badgeCode: authorizedToken,
           operationCode: selectedOperationCode,
           palletQrCode: normalized,
-          defectQty
+          defectQty,
+          ...(parsedPartialGoodQty !== undefined ? { goodQty: parsedPartialGoodQty } : {}),
+          ...(defectQty > 0 && defectReasonCode ? { defectReasonCode } : {})
         });
         const goodQty = outcome.updatedStats?.goodQty ?? 0;
         const addedDefect = defectQty > 0 ? ` · Брак: ${defectQty} шт` : "";
@@ -368,6 +458,9 @@ export function KioskTerminalView({
           detail: `${authorizedEmployee.fullName} · За зміну: ${goodQty.toFixed(0)} шт${addedDefect}`
         });
         setDefectQty(0);
+        setDefectReasonCode("");
+        setDefectModalError(null);
+        setPartialGoodQtyInput("");
         if (resetAfterScan) {
           clearAuthorization();
         }
@@ -394,6 +487,9 @@ export function KioskTerminalView({
       authorizedToken,
       selectedOperationCode,
       defectQty,
+      defectReasonCode,
+      partialGoodQtyInput,
+      factoryProfile,
       resetAfterScan,
       bumpActivity,
       clearAuthorization,
@@ -523,6 +619,61 @@ export function KioskTerminalView({
     }
   };
 
+  const handleCheckIn = async () => {
+    if (!authorizedToken || isSubmitting) {
+      return;
+    }
+    bumpActivity();
+    setIsSubmitting(true);
+    setAttendanceFeedback(null);
+    try {
+      const record = await kpiApi.checkInEmployee(authorizedToken);
+      const timeLabel = new Date(record.checkedInAt).toLocaleTimeString("uk-UA", {
+        hour: "2-digit",
+        minute: "2-digit"
+      });
+      setAttendanceFeedback({ tone: "ok", text: `Check-in зафіксовано о ${timeLabel}` });
+      playFeedbackTone("badge");
+    } catch (error) {
+      const message = error instanceof ApiRequestError ? error.message : "Не вдалося виконати Check-in.";
+      setAttendanceFeedback({ tone: "err", text: message });
+      playFeedbackTone("error");
+    } finally {
+      setIsSubmitting(false);
+      focusScanInput();
+    }
+  };
+
+  const handleCheckOut = async () => {
+    if (!authorizedToken || isSubmitting) {
+      return;
+    }
+    bumpActivity();
+    setIsSubmitting(true);
+    setAttendanceFeedback(null);
+    try {
+      const record = await kpiApi.checkOutEmployee(authorizedToken);
+      const timeLabel = record.checkedOutAt
+        ? new Date(record.checkedOutAt).toLocaleTimeString("uk-UA", {
+            hour: "2-digit",
+            minute: "2-digit"
+          })
+        : "";
+      setAttendanceFeedback({
+        tone: "ok",
+        text: timeLabel ? `Check-out зафіксовано о ${timeLabel}` : "Check-out зафіксовано"
+      });
+      playFeedbackTone("badge");
+    } catch (error) {
+      const message = error instanceof ApiRequestError ? error.message : "Не вдалося виконати Check-out.";
+      setAttendanceFeedback({ tone: "err", text: message });
+      playFeedbackTone("error");
+    } finally {
+      setIsSubmitting(false);
+      focusScanInput();
+    }
+  };
+
   const handleOpenSettings = () => {
     setSettingsPin("");
     setSettingsError(null);
@@ -606,6 +757,28 @@ export function KioskTerminalView({
           </button>
         </div>
       </div>
+
+      {activeDowntimes.length > 0 && (
+        <div className="border-b border-amber-500/40 bg-amber-500/15 px-5 py-2.5">
+          <div className="mx-auto flex max-w-4xl flex-wrap items-center gap-3 text-sm text-amber-100">
+            <AlertTriangle className="h-5 w-5 shrink-0 text-amber-300" />
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              {activeDowntimes.map((item) => {
+                const ws = item.workstationTypeId
+                  ? workstationTypes.find((w) => w.id === item.workstationTypeId)?.name
+                  : null;
+                const reasonLabel = DOWNTIME_REASON_LABELS[item.reasonCode] ?? item.reasonCode;
+                return (
+                  <span key={item.id} className="font-medium">
+                    Простій ({ws ?? "Весь цех"}): {reasonLabel}
+                    {item.reasonText ? ` — ${item.reasonText}` : ""}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col justify-center px-4 py-8 sm:px-6">
         {!authorizedEmployee ? (
@@ -696,6 +869,40 @@ export function KioskTerminalView({
                   Вийти
                 </button>
               </div>
+
+              {factoryProfile?.enablePersonalCheckIn && (
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 bg-slate-950/50 px-5 py-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={() => void handleCheckIn()}
+                      className="flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-50"
+                    >
+                      <LogIn className="h-3.5 w-3.5" />
+                      Check-in
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={() => void handleCheckOut()}
+                      className="flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      Check-out
+                    </button>
+                  </div>
+                  {attendanceFeedback && (
+                    <span
+                      className={`text-xs font-medium ${
+                        attendanceFeedback.tone === "ok" ? "text-emerald-300" : "text-rose-300"
+                      }`}
+                    >
+                      {attendanceFeedback.text}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
             {activeSession && (
@@ -747,6 +954,18 @@ export function KioskTerminalView({
                   placeholder="Код палети..."
                   className="w-full rounded-2xl border border-emerald-500/60 bg-slate-950 px-5 py-4 text-center text-xl font-mono text-white placeholder-slate-500 focus:border-emerald-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
                 />
+                {factoryProfile?.allowPartialPalletScans && (
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    inputMode="numeric"
+                    value={partialGoodQtyInput}
+                    onChange={(event) => setPartialGoodQtyInput(event.target.value)}
+                    placeholder="Кількість годних (частковий скан, необов'язково)"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-2.5 text-center text-sm tabular-nums text-white placeholder-slate-500 focus:border-emerald-400 focus:outline-none"
+                  />
+                )}
                 <button
                   type="submit"
                   disabled={isSubmitting}
@@ -771,7 +990,15 @@ export function KioskTerminalView({
                 }`}
               >
                 <AlertTriangle className="h-6 w-6 text-rose-400" />
-                <span>{defectQty > 0 ? `Є брак: ${defectQty} шт` : "Є брак"}</span>
+                <span>
+                  {defectQty > 0
+                    ? `Є брак: ${defectQty} шт${
+                        factoryProfile?.requireDefectReason && defectReasonCode
+                          ? ` (${DEFECT_REASON_OPTIONS.find((item) => item.code === defectReasonCode)?.label ?? defectReasonCode})`
+                          : ""
+                      }`
+                    : "Є брак"}
+                </span>
               </button>
 
               <button
@@ -848,7 +1075,16 @@ export function KioskTerminalView({
             <div className="mb-5 flex items-center justify-center gap-4">
               <button
                 type="button"
-                onClick={() => setDefectQty((prev) => Math.max(0, prev - 1))}
+                onClick={() => {
+                  setDefectQty((prev) => {
+                    const next = Math.max(0, prev - 1);
+                    if (next === 0) {
+                      setDefectReasonCode("");
+                      setDefectModalError(null);
+                    }
+                    return next;
+                  });
+                }}
                 className="flex h-16 w-16 items-center justify-center rounded-2xl border border-slate-700 bg-slate-950 text-white hover:bg-slate-800"
               >
                 <Minus className="h-7 w-7" />
@@ -870,7 +1106,13 @@ export function KioskTerminalView({
                 <button
                   key={preset}
                   type="button"
-                  onClick={() => setDefectQty(preset)}
+                  onClick={() => {
+                    setDefectQty(preset);
+                    if (preset === 0) {
+                      setDefectReasonCode("");
+                      setDefectModalError(null);
+                    }
+                  }}
                   className={`rounded-xl border py-3 text-base font-bold tabular-nums ${
                     defectQty === preset
                       ? "border-rose-500 bg-rose-500/20 text-rose-200"
@@ -882,9 +1124,46 @@ export function KioskTerminalView({
               ))}
             </div>
 
+            {factoryProfile?.requireDefectReason && defectQty > 0 && (
+              <div className="mb-6">
+                <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-rose-300">
+                  Причина браку (обов'язково)
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {DEFECT_REASON_OPTIONS.map((option) => (
+                    <button
+                      key={option.code}
+                      type="button"
+                      onClick={() => {
+                        setDefectReasonCode(option.code);
+                        setDefectModalError(null);
+                      }}
+                      className={`rounded-xl border px-3 py-3 text-sm font-bold transition ${
+                        defectReasonCode === option.code
+                          ? "border-rose-400 bg-rose-500/25 text-white"
+                          : "border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800"
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+                {defectModalError && (
+                  <div className="mt-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-200">
+                    {defectModalError}
+                  </div>
+                )}
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => {
+                if (factoryProfile?.requireDefectReason && defectQty > 0 && !defectReasonCode) {
+                  setDefectModalError("Оберіть причину браку.");
+                  return;
+                }
+                setDefectModalError(null);
                 setShowDefectModal(false);
                 focusScanInput();
               }}

@@ -24,6 +24,7 @@ export function useKpiHub(onDataChanged: () => void): ConnectionStatus {
     connection.on("ScanRecorded", triggerRefresh);
     connection.on("AuxiliaryUpdated", triggerRefresh);
     connection.on("ShiftSwitched", triggerRefresh);
+    connection.on("FactoryUpdated", triggerRefresh);
 
     connection.onreconnecting(() => {
       setStatus("reconnecting");
