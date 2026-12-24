@@ -12,6 +12,7 @@ namespace KpiSystem.IntegrationTests;
 public sealed class ApiIntegrationTests : IAsyncLifetime
 {
     private const string SupervisorPin = "1234";
+    private const string AdminPin = "9999";
 
     private readonly PostgresTestFixture _fixture;
     private WebApplicationFactory<Program> _factory = null!;
@@ -34,7 +35,10 @@ public sealed class ApiIntegrationTests : IAsyncLifetime
                 builder.UseSetting("PaceLimiter:MaxScansPerWindow", "20");
                 builder.UseSetting("PaceLimiter:WindowSeconds", "60");
                 builder.UseSetting("SupervisorAuth:Pin", SupervisorPin);
+                builder.UseSetting("AdminAuth:Pin", AdminPin);
                 builder.UseSetting("SupervisorAuth:Required", "true");
+                builder.UseSetting("AuthRateLimit:MaxFailedAttempts", "5");
+                builder.UseSetting("AuthRateLimit:WindowSeconds", "60");
                 builder.UseSetting("KioskAuth:RequireQrToken", "true");
             });
 
@@ -198,7 +202,7 @@ public sealed class ApiIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task ProductAndWorkstationTypeEndpoints_RequireSupervisorPin_AndCreateCustomRoute()
+    public async Task ProductAndWorkstationTypeEndpoints_RequireAdminPin_RejectSupervisorWith403_AndCreateCustomRoute()
     {
         var unauthWs = await _client.PostAsJsonAsync(
             "/api/workstation-types",
@@ -210,11 +214,18 @@ public sealed class ApiIntegrationTests : IAsyncLifetime
             new CreateProductRequest("GPU-NEW", "New GPU", 100m, 200m));
         Assert.Equal(HttpStatusCode.Unauthorized, unauthProduct.StatusCode);
 
+        await AssertSupervisorForbiddenAsync(HttpMethod.Post, "/api/workstation-types", new CreateWorkstationTypeRequest("WS-LASER", "Лазер"));
+        await AssertSupervisorForbiddenAsync(HttpMethod.Post, "/api/operations", new CreateOperationRequest("OP-X", "X", 20m, 1m));
+        await AssertSupervisorForbiddenAsync(HttpMethod.Post, "/api/products", new CreateProductRequest("GPU-NEW", "New GPU", 100m, 200m));
+        await AssertSupervisorForbiddenAsync(HttpMethod.Post, "/api/employees", new CreateEmployeeRequest("EMP-999", "Test User"));
+        await AssertSupervisorForbiddenAsync(HttpMethod.Patch, "/api/employees/1/role", new UpdateEmployeeRoleRequest(SystemRoles.Admin));
+        await AssertSupervisorForbiddenAsync(HttpMethod.Get, "/api/payroll/shift");
+
         using var wsRequest = new HttpRequestMessage(HttpMethod.Post, "/api/workstation-types")
         {
             Content = JsonContent.Create(new CreateWorkstationTypeRequest("WS-LASER", "Лазерне гравіювання"))
         };
-        wsRequest.Headers.Add("X-Supervisor-Pin", SupervisorPin);
+        wsRequest.Headers.Add("X-Admin-Pin", AdminPin);
         var wsResponse = await _client.SendAsync(wsRequest);
         Assert.Equal(HttpStatusCode.Created, wsResponse.StatusCode);
         var createdWs = await wsResponse.Content.ReadFromJsonAsync<WorkstationType>();
@@ -224,7 +235,7 @@ public sealed class ApiIntegrationTests : IAsyncLifetime
         {
             Content = JsonContent.Create(new CreateOperationRequest("OP-LASER", "Гравіювання", 30m, 1.0m, WorkstationTypeId: createdWs!.Id))
         };
-        opRequest.Headers.Add("X-Supervisor-Pin", SupervisorPin);
+        opRequest.Headers.Add("X-Admin-Pin", AdminPin);
         var opResponse = await _client.SendAsync(opRequest);
         Assert.Equal(HttpStatusCode.Created, opResponse.StatusCode);
         var createdOp = await opResponse.Content.ReadFromJsonAsync<Operation>();
@@ -247,7 +258,7 @@ public sealed class ApiIntegrationTests : IAsyncLifetime
                     new RouteStepInput(soldOp.Id, 30)
                 ]))
         };
-        productRequest.Headers.Add("X-Supervisor-Pin", SupervisorPin);
+        productRequest.Headers.Add("X-Admin-Pin", AdminPin);
         var productResponse = await _client.SendAsync(productRequest);
         Assert.Equal(HttpStatusCode.Created, productResponse.StatusCode);
 
@@ -259,6 +270,88 @@ public sealed class ApiIntegrationTests : IAsyncLifetime
         Assert.NotNull(fetchedRoutes);
         Assert.Equal("OP-LASER", fetchedRoutes![0].OperationCode);
         Assert.Equal("WS-LASER", fetchedRoutes[0].WorkstationTypeCode);
+    }
+
+    [Fact]
+    public async Task RoleAuth_VerifyRoleUpdateAnalytics_AndBruteForceLockout()
+    {
+        var supVerifyResponse = await _client.PostAsJsonAsync(
+            "/api/auth/verify",
+            new VerifyRolePinRequest(SupervisorPin, SystemRoles.Supervisor));
+        Assert.Equal(HttpStatusCode.OK, supVerifyResponse.StatusCode);
+        using (var supDoc = JsonDocument.Parse(await supVerifyResponse.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal(SystemRoles.Supervisor, supDoc.RootElement.GetProperty("role").GetString());
+        }
+
+        var escalationAttempt = await _client.PostAsJsonAsync(
+            "/api/auth/verify",
+            new VerifyRolePinRequest(SupervisorPin, SystemRoles.Admin));
+        Assert.Equal(HttpStatusCode.Forbidden, escalationAttempt.StatusCode);
+
+        var adminVerifyResponse = await _client.PostAsJsonAsync(
+            "/api/auth/verify",
+            new VerifyRolePinRequest(AdminPin, SystemRoles.Admin));
+        Assert.Equal(HttpStatusCode.OK, adminVerifyResponse.StatusCode);
+        using (var adminDoc = JsonDocument.Parse(await adminVerifyResponse.Content.ReadAsStringAsync()))
+        {
+            Assert.Equal(SystemRoles.Admin, adminDoc.RootElement.GetProperty("role").GetString());
+        }
+
+        using var updateRoleRequest = new HttpRequestMessage(HttpMethod.Patch, "/api/employees/1/role")
+        {
+            Content = JsonContent.Create(new UpdateEmployeeRoleRequest(SystemRoles.Director, true, "Директор"))
+        };
+        updateRoleRequest.Headers.Add("X-Admin-Pin", AdminPin);
+        var updateRoleResponse = await _client.SendAsync(updateRoleRequest);
+        Assert.Equal(HttpStatusCode.OK, updateRoleResponse.StatusCode);
+        var updatedEmployee = await updateRoleResponse.Content.ReadFromJsonAsync<Employee>();
+        Assert.Equal(SystemRoles.Director, updatedEmployee!.SystemRole);
+
+        var token = await GetEmployeeQrTokenAsync("EMP-102");
+        var scanResponse = await _client.PostAsJsonAsync(
+            "/api/scans",
+            new ScanHttpRequest(token, "OP-PCB", "PLT-GPU-0001", DefectQty: 1m));
+        Assert.Equal(HttpStatusCode.OK, scanResponse.StatusCode);
+
+        using var analyticsRequest = new HttpRequestMessage(HttpMethod.Get, "/api/analytics/shift");
+        analyticsRequest.Headers.Add("X-Supervisor-Pin", SupervisorPin);
+        var analyticsResponse = await _client.SendAsync(analyticsRequest);
+        Assert.Equal(HttpStatusCode.OK, analyticsResponse.StatusCode);
+        var analytics = await analyticsResponse.Content.ReadFromJsonAsync<ShiftAnalyticsResponse>();
+        Assert.NotNull(analytics);
+        Assert.Equal(19m, analytics!.TotalGoodQty);
+        Assert.Equal(1m, analytics.TotalDefectQty);
+        Assert.Single(analytics.HourlyBuckets);
+        Assert.Equal(30, analytics.PalletStatuses.InProduction);
+        Assert.True(analytics.OverallEfficiency > 0m);
+        Assert.Equal(5, analytics.OperationBreakdown.Count);
+
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var wrongAttempt = await _client.PostAsJsonAsync(
+                "/api/auth/verify",
+                new VerifyRolePinRequest("0000", SystemRoles.Supervisor));
+            Assert.Equal(HttpStatusCode.Unauthorized, wrongAttempt.StatusCode);
+        }
+
+        var lockedAttempt = await _client.PostAsJsonAsync(
+            "/api/auth/verify",
+            new VerifyRolePinRequest(SupervisorPin, SystemRoles.Supervisor));
+        Assert.Equal(HttpStatusCode.TooManyRequests, lockedAttempt.StatusCode);
+    }
+
+    private async Task AssertSupervisorForbiddenAsync(HttpMethod method, string url, object? payload = null)
+    {
+        using var request = new HttpRequestMessage(method, url);
+        request.Headers.Add("X-Supervisor-Pin", SupervisorPin);
+        if (payload is not null)
+        {
+            request.Content = JsonContent.Create(payload);
+        }
+
+        var response = await _client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
     private async Task<string> GetEmployeeQrTokenAsync(string badgeCode)

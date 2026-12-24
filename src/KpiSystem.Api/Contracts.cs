@@ -14,15 +14,26 @@ public sealed record PublicEmployeeDto(
     string BadgeCode,
     int? DefaultShiftId,
     string RoleTitle,
-    bool IsActive);
+    bool IsActive,
+    string SystemRole = SystemRoles.Worker);
 
 public sealed record VerifySupervisorPinRequest(string Pin);
+
+public sealed record VerifyRolePinRequest(
+    string Pin,
+    string RequiredRole = SystemRoles.Supervisor);
 
 public sealed record CreateEmployeeRequest(
     string BadgeCode,
     string FullName,
     int? DefaultShiftId = null,
-    string RoleTitle = "Оператор");
+    string RoleTitle = "Оператор",
+    string SystemRole = SystemRoles.Worker);
+
+public sealed record UpdateEmployeeRoleRequest(
+    string SystemRole,
+    bool? IsActive = null,
+    string? RoleTitle = null);
 
 public sealed record CreateWorkstationTypeRequest(
     string Code,
@@ -125,3 +136,33 @@ public sealed record PrintTsplRequest(
 public sealed record TsplPrinterStatusResponse(
     bool ServerRfcommSupported,
     string DefaultBluetoothMac);
+
+public sealed record PalletStatusSummary(
+    int InProduction,
+    int Packed,
+    int Sold,
+    int Scrapped);
+
+public sealed record OperationThroughputDto(
+    int OperationId,
+    string OperationCode,
+    string OperationName,
+    decimal GoodQty,
+    decimal DefectQty,
+    int PalletsCount);
+
+public sealed record ShiftAnalyticsResponse(
+    Shift ActiveShift,
+    decimal ElapsedShiftHours,
+    decimal StandardShiftHours,
+    decimal OverallEfficiency,
+    decimal OverallQualityFactor,
+    decimal TotalGoodQty,
+    decimal TotalDefectQty,
+    decimal TotalEarnedHours,
+    int ActiveWorkersCount,
+    PalletStatusSummary PalletStatuses,
+    IReadOnlyList<HourlyScanBucket> HourlyBuckets,
+    IReadOnlyList<OperationThroughputDto> OperationBreakdown,
+    IReadOnlyList<EmployeePayrollRowDto> EmployeePerformance,
+    SalesSummary SalesSummary);

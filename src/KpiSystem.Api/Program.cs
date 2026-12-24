@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using KpiSystem.Api;
 using KpiSystem.Domain;
 using KpiSystem.Ingestion;
@@ -31,8 +29,17 @@ var configuredSupervisorPin = builder.Configuration["KPI_SUPERVISOR_PIN"];
 var supervisorPin = !string.IsNullOrWhiteSpace(configuredSupervisorPin)
     ? configuredSupervisorPin
     : builder.Configuration["SupervisorAuth:Pin"] ?? "1234";
+var configuredAdminPin = builder.Configuration["KPI_ADMIN_PIN"];
+var adminPin = !string.IsNullOrWhiteSpace(configuredAdminPin)
+    ? configuredAdminPin
+    : builder.Configuration["AdminAuth:Pin"] ?? "9999";
 var supervisorAuthRequired = builder.Configuration.GetValue("SupervisorAuth:Required", true);
+var maxFailedPinAttempts = builder.Configuration.GetValue("AuthRateLimit:MaxFailedAttempts", 5);
+var authRateLimitWindowSeconds = builder.Configuration.GetValue("AuthRateLimit:WindowSeconds", 60d);
 var requireQrToken = builder.Configuration.GetValue("KioskAuth:RequireQrToken", true);
+
+builder.Services.AddSingleton(_ => new RoleAuthHelper(supervisorPin, adminPin, supervisorAuthRequired));
+builder.Services.AddSingleton(_ => new PinAuthRateLimiter(maxFailedPinAttempts, TimeSpan.FromSeconds(authRateLimitWindowSeconds)));
 
 builder.Services.AddSingleton<IKpiRepository>(_ => new PostgresKpiRepository(connectionString));
 builder.Services.AddSingleton<IShiftBoardCache>(_ => new ShiftBoardCache());
@@ -137,31 +144,171 @@ app.MapGet("/api/board", async (
     return Results.Ok(new ShiftBoardResponse(activeShift, orderedRows, salesSummary, employeeSummaries));
 });
 
-app.MapPost("/api/supervisor/verify", (VerifySupervisorPinRequest request) =>
+app.MapPost("/api/auth/verify", (
+    HttpContext httpContext,
+    VerifyRolePinRequest request,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter) =>
 {
-    if (string.IsNullOrWhiteSpace(request.Pin) || !PinsEqual(request.Pin.Trim(), supervisorPin))
+    var requiredRole = string.IsNullOrWhiteSpace(request.RequiredRole)
+        ? SystemRoles.Supervisor
+        : request.RequiredRole.Trim().ToLowerInvariant();
+    if (requiredRole is not (SystemRoles.Supervisor or SystemRoles.Admin))
     {
-        return Results.Json(new { error = "Невірний PIN майстра." }, statusCode: StatusCodes.Status401Unauthorized);
+        return Results.BadRequest(new { error = "Некоректна роль для перевірки." });
     }
 
-    return Results.Ok(new { authorized = true });
+    var decision = roleAuth.VerifyPin(httpContext, request.Pin, requiredRole, rateLimiter);
+    if (!decision.Allowed)
+    {
+        return decision.ErrorResult!;
+    }
+
+    return Results.Ok(new { authorized = true, role = decision.ResolvedRole });
+});
+
+app.MapPost("/api/supervisor/verify", (
+    HttpContext httpContext,
+    VerifySupervisorPinRequest request,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter) =>
+{
+    var decision = roleAuth.VerifyPin(httpContext, request.Pin, SystemRoles.Supervisor, rateLimiter);
+    if (!decision.Allowed)
+    {
+        return decision.ErrorResult!;
+    }
+
+    return Results.Ok(new { authorized = true, role = decision.ResolvedRole });
 });
 
 app.MapGet("/api/supervisor/employees", async (
     HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
     IKpiRepository repository,
     CancellationToken cancellationToken) =>
 {
-    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Supervisor, rateLimiter);
+    if (!decision.Allowed)
     {
-        return UnauthorizedSupervisorResult();
+        return decision.ErrorResult!;
     }
 
     return Results.Ok(await repository.GetEmployeesAsync(cancellationToken));
 });
 
+app.MapGet("/api/analytics/shift", async (
+    HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
+    IKpiRepository repository,
+    IShiftBoardCache cache,
+    KpiMultiplierPolicy multiplierPolicy,
+    CancellationToken cancellationToken) =>
+{
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Supervisor, rateLimiter);
+    if (!decision.Allowed)
+    {
+        return decision.ErrorResult!;
+    }
+
+    var activeShift = await repository.GetActiveShiftAsync(cancellationToken);
+    var employees = await repository.GetEmployeesAsync(cancellationToken);
+    var operations = await repository.GetOperationsAsync(cancellationToken);
+    var pallets = await repository.GetPalletsAsync(cancellationToken);
+    var auxiliaryLogs = await repository.GetShiftAuxiliaryLogsAsync(activeShift.Id, cancellationToken: cancellationToken);
+    var hourlyBuckets = await repository.GetShiftHourlyStatsAsync(activeShift.Id, cancellationToken);
+    var salesSummary = await repository.GetSalesSummaryAsync(activeShift.Id, cancellationToken);
+
+    var snapshot = cache.GetBoardSnapshot();
+    var hoursWorked = EarnedHoursCalculator.CalculateElapsedShiftHours(
+        activeShift.StartedAt,
+        DateTimeOffset.UtcNow,
+        multiplierPolicy.StandardShiftHours);
+
+    var employeePerformance = BuildEmployeePayrollRows(
+        employees,
+        operations,
+        snapshot,
+        auxiliaryLogs,
+        hoursWorked,
+        multiplierPolicy,
+        baseHourlyRate: null);
+
+    var operationById = operations.ToDictionary(operation => operation.Id);
+    var opTotals = new Dictionary<int, (decimal GoodQty, decimal DefectQty, int PalletsCount)>();
+    foreach (var employeeEntry in snapshot)
+    {
+        foreach (var operationEntry in employeeEntry.Value)
+        {
+            if (!operationById.ContainsKey(operationEntry.Key))
+            {
+                continue;
+            }
+
+            var current = opTotals.TryGetValue(operationEntry.Key, out var existing)
+                ? existing
+                : (0m, 0m, 0);
+            opTotals[operationEntry.Key] = (
+                current.Item1 + operationEntry.Value.GoodQty,
+                current.Item2 + operationEntry.Value.DefectQty,
+                current.Item3 + operationEntry.Value.PalletsCount);
+        }
+    }
+
+    var operationBreakdown = operations
+        .Where(operation => operation.IsActive)
+        .OrderBy(operation => operation.SequenceOrder)
+        .Select(operation =>
+        {
+            var stats = opTotals.TryGetValue(operation.Id, out var found) ? found : (0m, 0m, 0);
+            return new OperationThroughputDto(
+                operation.Id,
+                operation.Code,
+                operation.Name,
+                stats.Item1,
+                stats.Item2,
+                stats.Item3);
+        })
+        .ToList();
+
+    var palletStatuses = new PalletStatusSummary(
+        pallets.Count(pallet => pallet.Status == "in_production"),
+        pallets.Count(pallet => pallet.Status == "packed"),
+        pallets.Count(pallet => pallet.Status == "sold"),
+        pallets.Count(pallet => pallet.Status == "scrapped"));
+
+    var totalGoodQty = operationBreakdown.Sum(item => item.GoodQty);
+    var totalDefectQty = operationBreakdown.Sum(item => item.DefectQty);
+    var totalQty = totalGoodQty + totalDefectQty;
+    var overallQualityFactor = totalQty > 0m ? Math.Round(totalGoodQty / totalQty, 4) : 1m;
+    var totalEarnedHours = Math.Round(employeePerformance.Sum(item => item.Summary.EarnedHours), 2);
+    var overallEfficiency = employeePerformance.Count > 0
+        ? Math.Round(employeePerformance.Average(item => item.Summary.ShiftEfficiency), 4)
+        : 0m;
+
+    return Results.Ok(new ShiftAnalyticsResponse(
+        activeShift,
+        hoursWorked,
+        multiplierPolicy.StandardShiftHours,
+        overallEfficiency,
+        overallQualityFactor,
+        totalGoodQty,
+        totalDefectQty,
+        totalEarnedHours,
+        employeePerformance.Count,
+        palletStatuses,
+        hourlyBuckets,
+        operationBreakdown,
+        employeePerformance,
+        salesSummary));
+});
+
 app.MapGet("/api/payroll/shift", async (
     HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
     decimal? baseHourlyRate,
     IKpiRepository repository,
     IShiftBoardCache cache,
@@ -169,9 +316,10 @@ app.MapGet("/api/payroll/shift", async (
     IAuxiliaryTimeBoxPolicy timeBoxPolicy,
     CancellationToken cancellationToken) =>
 {
-    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Admin, rateLimiter);
+    if (!decision.Allowed)
     {
-        return UnauthorizedSupervisorResult();
+        return decision.ErrorResult!;
     }
 
     if (baseHourlyRate.HasValue && baseHourlyRate.Value < 0m)
@@ -392,15 +540,18 @@ app.MapPost("/api/auxiliary/micro-task", async (
 
 app.MapPost("/api/auxiliary/{id:long}/approve", async (
     HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
     long id,
     ApproveAuxiliaryRequest request,
     IKpiRepository repository,
     IHubContext<KpiBoardHub> hubContext,
     CancellationToken cancellationToken) =>
 {
-    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Supervisor, rateLimiter);
+    if (!decision.Allowed)
     {
-        return UnauthorizedSupervisorResult();
+        return decision.ErrorResult!;
     }
 
     if (string.IsNullOrWhiteSpace(request.ApprovedBy))
@@ -519,13 +670,16 @@ app.MapGet("/api/employees/resolve", async (
 
 app.MapPost("/api/employees/{id:int}/regenerate-qr", async (
     HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
     int id,
     IKpiRepository repository,
     CancellationToken cancellationToken) =>
 {
-    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Admin, rateLimiter);
+    if (!decision.Allowed)
     {
-        return UnauthorizedSupervisorResult();
+        return decision.ErrorResult!;
     }
 
     var employees = await repository.GetEmployeesAsync(cancellationToken);
@@ -542,20 +696,71 @@ app.MapPost("/api/employees/{id:int}/regenerate-qr", async (
         : Results.Ok(updated);
 });
 
+app.MapPatch("/api/employees/{id:int}/role", async (
+    HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
+    int id,
+    UpdateEmployeeRoleRequest request,
+    IKpiRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Admin, rateLimiter);
+    if (!decision.Allowed)
+    {
+        return decision.ErrorResult!;
+    }
+
+    if (string.IsNullOrWhiteSpace(request.SystemRole))
+    {
+        return Results.BadRequest(new { error = "SystemRole є обов'язковим." });
+    }
+
+    var normalizedRole = SystemRoles.Normalize(request.SystemRole);
+    if (string.IsNullOrEmpty(normalizedRole))
+    {
+        return Results.BadRequest(new { error = "Некоректна роль. Дозволено: worker, supervisor, admin, director." });
+    }
+
+    if (request.RoleTitle is not null && request.RoleTitle.Trim().Length > 256)
+    {
+        return Results.BadRequest(new { error = "Назва посади занадто довга (макс. 256 символів)." });
+    }
+
+    var updated = await repository.UpdateEmployeeRoleAsync(id, normalizedRole, request.IsActive, request.RoleTitle, cancellationToken);
+    return updated is null
+        ? Results.NotFound(new { error = $"Робітника з ID {id} не знайдено." })
+        : Results.Ok(updated);
+});
+
 app.MapPost("/api/employees", async (
     HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
     CreateEmployeeRequest request,
     IKpiRepository repository,
     CancellationToken cancellationToken) =>
 {
-    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Admin, rateLimiter);
+    if (!decision.Allowed)
     {
-        return UnauthorizedSupervisorResult();
+        return decision.ErrorResult!;
     }
 
     if (string.IsNullOrWhiteSpace(request.BadgeCode) || string.IsNullOrWhiteSpace(request.FullName))
     {
         return Results.BadRequest(new { error = "BadgeCode та FullName є обов'язковими." });
+    }
+
+    if (request.BadgeCode.Trim().Length > 64 || request.FullName.Trim().Length > 256)
+    {
+        return Results.BadRequest(new { error = "Перевищено максимальну довжину бейджа (64) або ПІБ (256)." });
+    }
+
+    var normalizedRole = SystemRoles.Normalize(request.SystemRole);
+    if (string.IsNullOrEmpty(normalizedRole))
+    {
+        return Results.BadRequest(new { error = "Некоректна роль. Дозволено: worker, supervisor, admin, director." });
     }
 
     try
@@ -565,6 +770,7 @@ app.MapPost("/api/employees", async (
             request.FullName,
             request.DefaultShiftId,
             string.IsNullOrWhiteSpace(request.RoleTitle) ? "Оператор" : request.RoleTitle,
+            normalizedRole,
             cancellationToken);
 
         return Results.Created($"/api/employees/{employee.Id}", employee);
@@ -580,18 +786,26 @@ app.MapGet("/api/workstation-types", async (IKpiRepository repository, Cancellat
 
 app.MapPost("/api/workstation-types", async (
     HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
     CreateWorkstationTypeRequest request,
     IKpiRepository repository,
     CancellationToken cancellationToken) =>
 {
-    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Admin, rateLimiter);
+    if (!decision.Allowed)
     {
-        return UnauthorizedSupervisorResult();
+        return decision.ErrorResult!;
     }
 
     if (string.IsNullOrWhiteSpace(request.Code) || string.IsNullOrWhiteSpace(request.Name))
     {
         return Results.BadRequest(new { error = "Code та Name є обов'язковими." });
+    }
+
+    if (request.Code.Trim().Length > 64 || request.Name.Trim().Length > 256)
+    {
+        return Results.BadRequest(new { error = "Перевищено максимальну довжину коду (64) або назви (256)." });
     }
 
     try
@@ -614,13 +828,16 @@ app.MapGet("/api/operations", async (IKpiRepository repository, CancellationToke
 
 app.MapPost("/api/operations", async (
     HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
     CreateOperationRequest request,
     IKpiRepository repository,
     CancellationToken cancellationToken) =>
 {
-    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Admin, rateLimiter);
+    if (!decision.Allowed)
     {
-        return UnauthorizedSupervisorResult();
+        return decision.ErrorResult!;
     }
 
     if (string.IsNullOrWhiteSpace(request.Code) ||
@@ -629,6 +846,11 @@ app.MapPost("/api/operations", async (
         request.KpiWeight <= 0m)
     {
         return Results.BadRequest(new { error = "Code, Name, NormPerHour > 0 та KpiWeight > 0 є обов'язковими." });
+    }
+
+    if (request.Code.Trim().Length > 64 || request.Name.Trim().Length > 256)
+    {
+        return Results.BadRequest(new { error = "Перевищено максимальну довжину коду (64) або назви (256)." });
     }
 
     try
@@ -661,18 +883,26 @@ app.MapGet("/api/pallets", async (IKpiRepository repository, CancellationToken c
 
 app.MapPost("/api/pallets", async (
     HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
     CreatePalletRequest request,
     IKpiRepository repository,
     CancellationToken cancellationToken) =>
 {
-    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Supervisor, rateLimiter);
+    if (!decision.Allowed)
     {
-        return UnauthorizedSupervisorResult();
+        return decision.ErrorResult!;
     }
 
     if (string.IsNullOrWhiteSpace(request.QrCode) || request.ProductId <= 0 || request.PlannedQty <= 0m)
     {
         return Results.BadRequest(new { error = "QrCode, ProductId > 0 та PlannedQty > 0 є обов'язковими." });
+    }
+
+    if (request.QrCode.Trim().Length > 128)
+    {
+        return Results.BadRequest(new { error = "QR-код палети занадто довгий (макс. 128 символів)." });
     }
 
     try
@@ -706,13 +936,16 @@ app.MapGet("/api/products/routes", async (
 
 app.MapPost("/api/products", async (
     HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
     CreateProductRequest request,
     IKpiRepository repository,
     CancellationToken cancellationToken) =>
 {
-    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Admin, rateLimiter);
+    if (!decision.Allowed)
     {
-        return UnauthorizedSupervisorResult();
+        return decision.ErrorResult!;
     }
 
     if (string.IsNullOrWhiteSpace(request.Sku) ||
@@ -721,6 +954,11 @@ app.MapPost("/api/products", async (
         request.SalePrice < 0m)
     {
         return Results.BadRequest(new { error = "Sku, Name, UnitCost >= 0 та SalePrice >= 0 є обов'язковими." });
+    }
+
+    if (request.Sku.Trim().Length > 64 || request.Name.Trim().Length > 256)
+    {
+        return Results.BadRequest(new { error = "Перевищено максимальну довжину SKU (64) або назви (256)." });
     }
 
     var routeSteps = (request.RouteSteps ?? [])
@@ -763,14 +1001,17 @@ app.MapPost("/api/products", async (
 
 app.MapPut("/api/products/{id:int}/route", async (
     HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
     int id,
     UpdateProductRouteRequest request,
     IKpiRepository repository,
     CancellationToken cancellationToken) =>
 {
-    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Admin, rateLimiter);
+    if (!decision.Allowed)
     {
-        return UnauthorizedSupervisorResult();
+        return decision.ErrorResult!;
     }
 
     var routeSteps = (request.RouteSteps ?? [])
@@ -793,14 +1034,17 @@ app.MapPut("/api/products/{id:int}/route", async (
 
 app.MapPatch("/api/products/{sku}/price", async (
     HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
     string sku,
     UpdateProductPriceRequest request,
     IKpiRepository repository,
     CancellationToken cancellationToken) =>
 {
-    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Admin, rateLimiter);
+    if (!decision.Allowed)
     {
-        return UnauthorizedSupervisorResult();
+        return decision.ErrorResult!;
     }
 
     if (request.SalePrice < 0m)
@@ -816,14 +1060,17 @@ app.MapPatch("/api/products/{sku}/price", async (
 
 app.MapPost("/api/shifts/next", async (
     HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
     KpiEngineService engineService,
     IPaceLimiter paceLimiter,
     IHubContext<KpiBoardHub> hubContext,
     CancellationToken cancellationToken) =>
 {
-    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Supervisor, rateLimiter);
+    if (!decision.Allowed)
     {
-        return UnauthorizedSupervisorResult();
+        return decision.ErrorResult!;
     }
 
     var nextShift = await engineService.SwitchToNextShiftAsync(cancellationToken);
@@ -843,13 +1090,16 @@ app.MapGet("/api/printers/tspl/status", (BluetoothTsplPrinterService printerServ
 
 app.MapPost("/api/printers/tspl/print", async (
     HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
     PrintTsplRequest request,
     BluetoothTsplPrinterService printerService,
     CancellationToken cancellationToken) =>
 {
-    if (!IsSupervisorAuthorized(httpContext, supervisorPin, supervisorAuthRequired))
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Supervisor, rateLimiter);
+    if (!decision.Allowed)
     {
-        return UnauthorizedSupervisorResult();
+        return decision.ErrorResult!;
     }
 
     var targetMac = string.IsNullOrWhiteSpace(request.BluetoothMac)
@@ -890,31 +1140,6 @@ app.MapFallbackToFile("index.html");
 
 app.Run();
 
-static bool PinsEqual(string suppliedPin, string expectedPin)
-{
-    var suppliedHash = SHA256.HashData(Encoding.UTF8.GetBytes(suppliedPin));
-    var expectedHash = SHA256.HashData(Encoding.UTF8.GetBytes(expectedPin));
-    return CryptographicOperations.FixedTimeEquals(suppliedHash, expectedHash);
-}
-
-static bool IsSupervisorAuthorized(HttpContext httpContext, string expectedPin, bool isRequired)
-{
-    if (!isRequired)
-    {
-        return true;
-    }
-
-    var suppliedPin = httpContext.Request.Headers["X-Supervisor-Pin"].FirstOrDefault();
-    return !string.IsNullOrWhiteSpace(suppliedPin) && PinsEqual(suppliedPin.Trim(), expectedPin);
-}
-
-static IResult UnauthorizedSupervisorResult()
-{
-    return Results.Json(
-        new { error = "Потрібен коректний PIN майстра (X-Supervisor-Pin)." },
-        statusCode: StatusCodes.Status401Unauthorized);
-}
-
 static bool IsValidWorkerCredential(string? rawCode, bool requireQrToken)
 {
     if (string.IsNullOrWhiteSpace(rawCode))
@@ -940,7 +1165,8 @@ static PublicEmployeeDto ToPublicEmployee(Employee employee)
         employee.BadgeCode,
         employee.DefaultShiftId,
         employee.RoleTitle,
-        employee.IsActive);
+        employee.IsActive,
+        employee.SystemRole);
 }
 
 static IReadOnlyList<EmployeePayrollRowDto> BuildEmployeePayrollRows(
