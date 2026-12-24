@@ -6,7 +6,29 @@ public sealed record ScanHttpRequest(
     string BadgeCode,
     string OperationCode,
     string PalletQrCode,
-    decimal DefectQty = 0m);
+    decimal DefectQty = 0m,
+    decimal? GoodQty = null,
+    string? DefectReasonCode = null);
+
+public sealed record ReverseScanRequest(
+    string ReasonCode,
+    string ReversedBy);
+
+public sealed record AttendanceBadgeRequest(
+    string BadgeCode);
+
+public sealed record StartDowntimeRequest(
+    int? WorkstationTypeId,
+    string ReasonCode,
+    string ReasonText,
+    string StartedBy);
+
+public sealed record StopDowntimeRequest(
+    string EndedBy);
+
+public sealed record ResolveReworkRequest(
+    bool Repaired,
+    string ResolvedBy);
 
 public sealed record PublicEmployeeDto(
     int Id,
