@@ -8,18 +8,26 @@ import type {
   CreateScanPayload,
   CreateWorkstationTypePayload,
   Employee,
+  EmployeeShiftAttendance,
+  FactoryProfile,
   HealthResponse,
   Operation,
   Pallet,
   Product,
   ProductRouteStep,
   ProductWithRouteResponse,
+  RecentScanEvent,
+  ReverseScanResponse,
+  ReworkQueueItem,
+  ReworkResolutionResponse,
   RouteStepInput,
   ScanOutcome,
   Shift,
   ShiftAnalyticsResponse,
   ShiftBoardResponse,
   ShiftPayrollResponse,
+  ShopDowntimeLog,
+  StartDowntimePayload,
   TsplPrinterStatusResponse,
   TsplPrintResponse,
   UpdateEmployeeRolePayload,
@@ -338,6 +346,97 @@ export const kpiApi = {
       method: "POST",
       headers: authHeaders(role),
       body: JSON.stringify({ bluetoothMac, tsplContent })
+    });
+  },
+
+  getFactoryProfile(): Promise<FactoryProfile> {
+    return requestJson<FactoryProfile>("/api/factory/profile");
+  },
+
+  getRecentScans(limit: number = 50, role: AuthRole = "supervisor"): Promise<RecentScanEvent[]> {
+    return requestJson<RecentScanEvent[]>(`/api/scans/recent?limit=${encodeURIComponent(String(limit))}`, {
+      headers: authHeaders(role)
+    });
+  },
+
+  reverseScan(
+    scanEventId: number,
+    reasonCode: string,
+    reversedBy: string,
+    role: AuthRole = "supervisor"
+  ): Promise<ReverseScanResponse> {
+    return requestJson<ReverseScanResponse>(`/api/scans/${scanEventId}/reverse`, {
+      method: "POST",
+      headers: authHeaders(role),
+      body: JSON.stringify({ reasonCode, reversedBy })
+    });
+  },
+
+  getShiftAttendance(role: AuthRole = "supervisor"): Promise<EmployeeShiftAttendance[]> {
+    return requestJson<EmployeeShiftAttendance[]>("/api/attendance/shift", {
+      headers: authHeaders(role)
+    });
+  },
+
+  checkInEmployee(badgeCode: string): Promise<EmployeeShiftAttendance> {
+    return requestJson<EmployeeShiftAttendance>("/api/attendance/check-in", {
+      method: "POST",
+      body: JSON.stringify({ badgeCode })
+    });
+  },
+
+  checkOutEmployee(badgeCode: string): Promise<EmployeeShiftAttendance> {
+    return requestJson<EmployeeShiftAttendance>("/api/attendance/check-out", {
+      method: "POST",
+      body: JSON.stringify({ badgeCode })
+    });
+  },
+
+  getActiveDowntime(): Promise<ShopDowntimeLog[]> {
+    return requestJson<ShopDowntimeLog[]>("/api/downtime/active");
+  },
+
+  getShiftDowntimeLogs(role: AuthRole = "supervisor"): Promise<ShopDowntimeLog[]> {
+    return requestJson<ShopDowntimeLog[]>("/api/downtime/shift", {
+      headers: authHeaders(role)
+    });
+  },
+
+  startDowntime(payload: StartDowntimePayload, role: AuthRole = "supervisor"): Promise<ShopDowntimeLog> {
+    return requestJson<ShopDowntimeLog>("/api/downtime/start", {
+      method: "POST",
+      headers: authHeaders(role),
+      body: JSON.stringify(payload)
+    });
+  },
+
+  stopDowntime(downtimeId: number, endedBy: string, role: AuthRole = "supervisor"): Promise<ShopDowntimeLog> {
+    return requestJson<ShopDowntimeLog>(`/api/downtime/${downtimeId}/stop`, {
+      method: "POST",
+      headers: authHeaders(role),
+      body: JSON.stringify({ endedBy })
+    });
+  },
+
+  getReworkQueue(status: string = "pending", role: AuthRole = "supervisor"): Promise<ReworkQueueItem[]> {
+    return requestJson<ReworkQueueItem[]>(
+      `/api/rework/queue?status=${encodeURIComponent(status)}`,
+      {
+        headers: authHeaders(role)
+      }
+    );
+  },
+
+  resolveReworkItem(
+    reworkId: number,
+    repaired: boolean,
+    resolvedBy: string,
+    role: AuthRole = "supervisor"
+  ): Promise<ReworkResolutionResponse> {
+    return requestJson<ReworkResolutionResponse>(`/api/rework/${reworkId}/resolve`, {
+      method: "POST",
+      headers: authHeaders(role),
+      body: JSON.stringify({ repaired, resolvedBy })
     });
   }
 };

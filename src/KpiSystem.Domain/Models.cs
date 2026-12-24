@@ -187,3 +187,54 @@ public sealed record ShiftKpiSummary(
     decimal QualityFactor,
     decimal ShiftEfficiency,
     decimal KpiMultiplier);
+
+public sealed record EmployeeShiftAttendance(
+    long Id,
+    int ShiftId,
+    int EmployeeId,
+    DateTimeOffset CheckedInAt,
+    DateTimeOffset? CheckedOutAt);
+
+public sealed record ShopDowntimeLog(
+    long Id,
+    int ShiftId,
+    int? WorkstationTypeId,
+    string ReasonCode,
+    string ReasonText,
+    DateTimeOffset StartedAt,
+    DateTimeOffset? EndedAt,
+    string StartedBy,
+    string? EndedBy,
+    string Status);
+
+public sealed record ReworkQueueItem(
+    long Id,
+    int PalletId,
+    string PalletQrCode,
+    long SourceScanEventId,
+    int OperationId,
+    string OperationCode,
+    decimal Qty,
+    string? DefectReasonCode,
+    string Status,
+    string? ResolvedBy,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset? ResolvedAt);
+
+public sealed record RecentScanEventDto(
+    long Id,
+    int ShiftId,
+    int EmployeeId,
+    string BadgeCode,
+    string EmployeeName,
+    int OperationId,
+    string OperationCode,
+    int PalletId,
+    string PalletQrCode,
+    decimal GoodQty,
+    decimal DefectQty,
+    string EventType,
+    long? ReversedEventId,
+    string? ReasonCode,
+    DateTimeOffset ScannedAt,
+    bool IsReversed);

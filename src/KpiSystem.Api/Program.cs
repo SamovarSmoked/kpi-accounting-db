@@ -1,5 +1,6 @@
 using KpiSystem.Api;
 using KpiSystem.Domain;
+using KpiSystem.Domain.Policies;
 using KpiSystem.Ingestion;
 using KpiSystem.Storage;
 using Microsoft.AspNetCore.SignalR;
@@ -38,23 +39,83 @@ var maxFailedPinAttempts = builder.Configuration.GetValue("AuthRateLimit:MaxFail
 var authRateLimitWindowSeconds = builder.Configuration.GetValue("AuthRateLimit:WindowSeconds", 60d);
 var requireQrToken = builder.Configuration.GetValue("KioskAuth:RequireQrToken", true);
 
+var profileSection = builder.Configuration.GetSection("FactoryProfile");
+var configuredPreset = builder.Configuration["KPI_FACTORY_PRESET"];
+var presetName = !string.IsNullOrWhiteSpace(configuredPreset)
+    ? configuredPreset
+    : profileSection["Preset"] ?? "StandardConveyor";
+var baseProfile = FactoryPresets.ResolvePreset(presetName);
+var factoryProfile = baseProfile with
+{
+    PayPolicy = profileSection["PayPolicy"] is { Length: > 0 } payOverride ? payOverride.Trim() : baseProfile.PayPolicy,
+    ShiftTimePolicy = profileSection["ShiftTimePolicy"] is { Length: > 0 } shiftTimeOverride ? shiftTimeOverride.Trim() : baseProfile.ShiftTimePolicy,
+    DefectPolicy = profileSection["DefectPolicy"] is { Length: > 0 } defectOverride ? defectOverride.Trim() : baseProfile.DefectPolicy,
+    PalletFlowPolicy = profileSection["PalletFlowPolicy"] is { Length: > 0 } flowOverride ? flowOverride.Trim() : baseProfile.PalletFlowPolicy,
+    ScanRulePolicy = profileSection["ScanRulePolicy"] is { Length: > 0 } ruleOverride ? ruleOverride.Trim() : baseProfile.ScanRulePolicy,
+    EnableRework = profileSection.GetValue<bool?>("EnableRework") ?? baseProfile.EnableRework,
+    AllowPartialPalletScans = profileSection.GetValue<bool?>("AllowPartialPalletScans") ?? baseProfile.AllowPartialPalletScans,
+    RequireDefectReason = profileSection.GetValue<bool?>("RequireDefectReason") ?? baseProfile.RequireDefectReason,
+    EnablePersonalCheckIn = profileSection.GetValue<bool?>("EnablePersonalCheckIn") ?? baseProfile.EnablePersonalCheckIn,
+    EnableShopDowntime = profileSection.GetValue<bool?>("EnableShopDowntime") ?? baseProfile.EnableShopDowntime,
+    EnableScanReversal = profileSection.GetValue<bool?>("EnableScanReversal") ?? baseProfile.EnableScanReversal
+};
+
+var multiplierPolicyInstance = new KpiMultiplierPolicy(StandardShiftHours: standardShiftHours);
+var policyRegistry = new FactoryPolicyRegistry(multiplierPolicyInstance);
+var payPolicyInstance = policyRegistry.ResolvePayPolicy(factoryProfile.PayPolicy);
+var shiftTimePolicyInstance = policyRegistry.ResolveShiftTimePolicy(factoryProfile.ShiftTimePolicy);
+var defectPolicyInstance = policyRegistry.ResolveDefectPolicy(factoryProfile.DefectPolicy);
+var palletFlowPolicyInstance = policyRegistry.ResolvePalletFlowPolicy(factoryProfile.PalletFlowPolicy);
+var scanRulePolicyInstance = policyRegistry.ResolveScanRulePolicy(factoryProfile.ScanRulePolicy);
+var hasWebhookEndpoints = (builder.Configuration.GetSection("Webhooks:Endpoints").Get<string[]>() ?? [])
+    .Any(endpoint => !string.IsNullOrWhiteSpace(endpoint));
+
+builder.Services.AddHttpClient();
 builder.Services.AddSingleton(_ => new RoleAuthHelper(supervisorPin, adminPin, supervisorAuthRequired));
 builder.Services.AddSingleton(_ => new PinAuthRateLimiter(maxFailedPinAttempts, TimeSpan.FromSeconds(authRateLimitWindowSeconds)));
 
+builder.Services.AddSingleton(factoryProfile);
+builder.Services.AddSingleton(multiplierPolicyInstance);
+builder.Services.AddSingleton(policyRegistry);
+builder.Services.AddSingleton(payPolicyInstance);
+builder.Services.AddSingleton(shiftTimePolicyInstance);
+builder.Services.AddSingleton(defectPolicyInstance);
+builder.Services.AddSingleton(palletFlowPolicyInstance);
+builder.Services.AddSingleton(scanRulePolicyInstance);
+
+if (hasWebhookEndpoints)
+{
+    builder.Services.AddSingleton<IDomainEventDispatcher, WebhookEventDispatcher>();
+}
+else
+{
+    builder.Services.AddSingleton<IDomainEventDispatcher, NoOpDomainEventDispatcher>();
+}
+
 builder.Services.AddSingleton<IKpiRepository>(_ => new PostgresKpiRepository(connectionString));
 builder.Services.AddSingleton<IShiftBoardCache>(_ => new ShiftBoardCache());
-builder.Services.AddSingleton<KpiEngineService>();
+builder.Services.AddSingleton<KpiEngineService>(services => new KpiEngineService(
+    services.GetRequiredService<IKpiRepository>(),
+    services.GetRequiredService<IShiftBoardCache>(),
+    services.GetRequiredService<FactoryProfile>(),
+    services.GetRequiredService<IPalletFlowPolicy>(),
+    services.GetRequiredService<IDefectDispositionPolicy>(),
+    services.GetRequiredService<IDomainEventDispatcher>()));
 builder.Services.AddSingleton<BluetoothTsplPrinterService>();
 builder.Services.AddSingleton<IPaceLimiter>(_ => new SlidingWindowPaceLimiter(new PaceLimiterOptions(
     TimeSpan.FromSeconds(minIntervalSeconds),
     maxScansPerWindow,
     TimeSpan.FromSeconds(windowSeconds))));
-builder.Services.AddSingleton<KpiMultiplierPolicy>(_ => new KpiMultiplierPolicy(StandardShiftHours: standardShiftHours));
 builder.Services.AddSingleton<IAuxiliaryTimeBoxPolicy>(_ =>
     string.Equals(timeBoxMode, "fixed_minutes", StringComparison.OrdinalIgnoreCase)
         ? new FixedMinutesTimeBoxPolicy(fixedMinutes)
         : new ShiftRatioTimeBoxPolicy(shiftRatio));
-builder.Services.AddSingleton<ScanIngestionService>();
+builder.Services.AddSingleton<ScanIngestionService>(services => new ScanIngestionService(
+    services.GetRequiredService<KpiEngineService>(),
+    services.GetRequiredService<IPaceLimiter>(),
+    TimeProvider.System,
+    services.GetRequiredService<IScanRulePolicy>(),
+    services.GetRequiredService<FactoryProfile>()));
 builder.Services.AddHostedService<ShiftCacheWarmUpHostedService>();
 builder.Services.AddSignalR();
 
@@ -65,18 +126,39 @@ app.UseStaticFiles();
 
 app.MapHub<KpiBoardHub>("/hubs/kpi-board");
 
-app.MapGet("/api/health", (IShiftBoardCache cache, IAuxiliaryTimeBoxPolicy timeBoxPolicy) =>
+app.MapGet("/api/health", (
+    IShiftBoardCache cache,
+    IAuxiliaryTimeBoxPolicy timeBoxPolicy,
+    FactoryProfile profile,
+    IKpiPayPolicy payPolicy,
+    IShiftTimePolicy shiftTimePolicy,
+    IDefectDispositionPolicy defectPolicy,
+    IPalletFlowPolicy palletFlowPolicy,
+    IScanRulePolicy scanRulePolicy) =>
     Results.Ok(new
     {
         status = "ok",
         activeShiftId = cache.ActiveShiftId,
-        timeBoxPolicy = timeBoxPolicy.PolicyName
+        timeBoxPolicy = timeBoxPolicy.PolicyName,
+        factoryPreset = profile.PresetName,
+        policies = new
+        {
+            pay = payPolicy.PolicyName,
+            shiftTime = shiftTimePolicy.PolicyName,
+            defect = defectPolicy.PolicyName,
+            palletFlow = palletFlowPolicy.PolicyName,
+            scanRule = scanRulePolicy.PolicyName
+        }
     }));
+
+app.MapGet("/api/factory/profile", (FactoryProfile profile) => Results.Ok(profile));
 
 app.MapGet("/api/board", async (
     IKpiRepository repository,
     IShiftBoardCache cache,
     KpiMultiplierPolicy multiplierPolicy,
+    IKpiPayPolicy payPolicy,
+    IShiftTimePolicy shiftTimePolicy,
     CancellationToken cancellationToken) =>
 {
     var context = await LoadShiftContextAsync(repository, cache, multiplierPolicy, cancellationToken);
@@ -123,12 +205,17 @@ app.MapGet("/api/board", async (
         .ToList();
 
     var employeeSummaries = BuildEmployeePayrollRows(
+        context.ActiveShift,
         context.Employees,
         context.OperationById,
         context.Snapshot,
         context.AuxiliaryLogs,
-        context.HoursWorked,
+        context.Attendance,
+        context.DowntimeLogs,
+        context.NowUtc,
         multiplierPolicy,
+        payPolicy,
+        shiftTimePolicy,
         baseHourlyRate: null);
 
     return Results.Ok(new ShiftBoardResponse(context.ActiveShift, orderedRows, salesSummary, employeeSummaries));
@@ -195,6 +282,8 @@ app.MapGet("/api/analytics/shift", async (
     IKpiRepository repository,
     IShiftBoardCache cache,
     KpiMultiplierPolicy multiplierPolicy,
+    IKpiPayPolicy payPolicy,
+    IShiftTimePolicy shiftTimePolicy,
     CancellationToken cancellationToken) =>
 {
     var decision = roleAuth.Authorize(httpContext, SystemRoles.Supervisor, rateLimiter);
@@ -215,28 +304,38 @@ app.MapGet("/api/analytics/shift", async (
     var palletStatuses = palletStatusesTask.Result;
 
     var auxiliaryLogsTask = repository.GetShiftAuxiliaryLogsAsync(activeShift.Id, cancellationToken: cancellationToken);
+    var attendanceTask = repository.GetShiftAttendanceAsync(activeShift.Id, cancellationToken);
+    var downtimeLogsTask = repository.GetShiftDowntimeLogsAsync(activeShift.Id, cancellationToken);
     var hourlyBucketsTask = repository.GetShiftHourlyStatsAsync(activeShift.Id, cancellationToken);
     var salesSummaryTask = repository.GetSalesSummaryAsync(activeShift.Id, cancellationToken);
-    await Task.WhenAll(auxiliaryLogsTask, hourlyBucketsTask, salesSummaryTask);
+    await Task.WhenAll(auxiliaryLogsTask, attendanceTask, downtimeLogsTask, hourlyBucketsTask, salesSummaryTask);
 
     var auxiliaryLogs = auxiliaryLogsTask.Result;
+    var attendance = attendanceTask.Result;
+    var downtimeLogs = downtimeLogsTask.Result;
     var hourlyBuckets = hourlyBucketsTask.Result;
     var salesSummary = salesSummaryTask.Result;
 
+    var nowUtc = DateTimeOffset.UtcNow;
     var operationById = operations.ToDictionary(operation => operation.Id);
     var snapshot = cache.GetBoardSnapshot();
     var hoursWorked = EarnedHoursCalculator.CalculateElapsedShiftHours(
         activeShift.StartedAt,
-        DateTimeOffset.UtcNow,
+        nowUtc,
         multiplierPolicy.StandardShiftHours);
 
     var employeePerformance = BuildEmployeePayrollRows(
+        activeShift,
         employees,
         operationById,
         snapshot,
         auxiliaryLogs,
-        hoursWorked,
+        attendance,
+        downtimeLogs,
+        nowUtc,
         multiplierPolicy,
+        payPolicy,
+        shiftTimePolicy,
         baseHourlyRate: null);
 
     var opTotals = new Dictionary<int, (decimal GoodQty, decimal DefectQty, int PalletsCount)>();
@@ -317,6 +416,8 @@ app.MapGet("/api/payroll/shift", async (
     IKpiRepository repository,
     IShiftBoardCache cache,
     KpiMultiplierPolicy multiplierPolicy,
+    IKpiPayPolicy payPolicy,
+    IShiftTimePolicy shiftTimePolicy,
     IAuxiliaryTimeBoxPolicy timeBoxPolicy,
     CancellationToken cancellationToken) =>
 {
@@ -333,12 +434,17 @@ app.MapGet("/api/payroll/shift", async (
 
     var context = await LoadShiftContextAsync(repository, cache, multiplierPolicy, cancellationToken);
     var payrollRows = BuildEmployeePayrollRows(
+        context.ActiveShift,
         context.Employees,
         context.OperationById,
         context.Snapshot,
         context.AuxiliaryLogs,
-        context.HoursWorked,
+        context.Attendance,
+        context.DowntimeLogs,
+        context.NowUtc,
         multiplierPolicy,
+        payPolicy,
+        shiftTimePolicy,
         baseHourlyRate);
 
     return Results.Ok(new ShiftPayrollResponse(
@@ -606,7 +712,9 @@ app.MapPost("/api/scans", async (
         request.BadgeCode,
         request.OperationCode,
         request.PalletQrCode,
-        request.DefectQty);
+        request.DefectQty,
+        request.GoodQty,
+        DefectReasonCode: request.DefectReasonCode);
 
     var outcome = await ingestionService.IngestPalletScanAsync(command, cancellationToken);
     if (!outcome.Success)
@@ -632,6 +740,391 @@ app.MapPost("/api/scans", async (
 
     await hubContext.Clients.All.SendAsync("ScanRecorded", notification, cancellationToken);
     return Results.Ok(outcome);
+});
+
+app.MapGet("/api/scans/recent", async (
+    HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
+    int? limit,
+    IKpiRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Supervisor, rateLimiter);
+    if (!decision.Allowed)
+    {
+        return decision.ErrorResult!;
+    }
+
+    var activeShift = await repository.GetActiveShiftAsync(cancellationToken);
+    var clampedLimit = Math.Clamp(limit ?? 50, 1, 200);
+    var scans = await repository.GetRecentShiftScansAsync(activeShift.Id, clampedLimit, cancellationToken);
+    return Results.Ok(scans);
+});
+
+app.MapPost("/api/scans/{id:long}/reverse", async (
+    HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
+    long id,
+    ReverseScanRequest request,
+    FactoryProfile profile,
+    KpiEngineService engineService,
+    IHubContext<KpiBoardHub> hubContext,
+    CancellationToken cancellationToken) =>
+{
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Supervisor, rateLimiter);
+    if (!decision.Allowed)
+    {
+        return decision.ErrorResult!;
+    }
+
+    if (!profile.EnableScanReversal)
+    {
+        return Results.Json(
+            new { error = "Скасування сканувань вимкнено профілем підприємства.", errorCode = "FEATURE_DISABLED" },
+            statusCode: StatusCodes.Status403Forbidden);
+    }
+
+    if (string.IsNullOrWhiteSpace(request.ReasonCode) || string.IsNullOrWhiteSpace(request.ReversedBy))
+    {
+        return Results.BadRequest(new { error = "ReasonCode та ReversedBy є обов'язковими." });
+    }
+
+    var result = await engineService.ReverseScanAsync(id, request.ReversedBy, request.ReasonCode, cancellationToken);
+    if (!result.Success)
+    {
+        return result.ErrorCode switch
+        {
+            "NOT_FOUND" => Results.NotFound(new { error = result.ErrorMessage, errorCode = result.ErrorCode }),
+            "ALREADY_REVERSED" or "SALE_IMMUTABLE" or "NOT_REVERSIBLE" =>
+                Results.Conflict(new { error = result.ErrorMessage, errorCode = result.ErrorCode }),
+            _ => Results.BadRequest(new { error = result.ErrorMessage, errorCode = result.ErrorCode })
+        };
+    }
+
+    await hubContext.Clients.All.SendAsync(
+        "FactoryUpdated",
+        new { kind = "scan_reversed", scanEventId = id },
+        cancellationToken);
+
+    return Results.Ok(result);
+});
+
+app.MapGet("/api/attendance/shift", async (
+    HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
+    IKpiRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Supervisor, rateLimiter);
+    if (!decision.Allowed)
+    {
+        return decision.ErrorResult!;
+    }
+
+    var activeShift = await repository.GetActiveShiftAsync(cancellationToken);
+    return Results.Ok(await repository.GetShiftAttendanceAsync(activeShift.Id, cancellationToken));
+});
+
+app.MapPost("/api/attendance/check-in", async (
+    AttendanceBadgeRequest request,
+    FactoryProfile profile,
+    IKpiRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    if (!profile.EnablePersonalCheckIn)
+    {
+        return Results.Json(
+            new { error = "Персональний check-in вимкнено профілем підприємства.", errorCode = "FEATURE_DISABLED" },
+            statusCode: StatusCodes.Status403Forbidden);
+    }
+
+    if (string.IsNullOrWhiteSpace(request.BadgeCode))
+    {
+        return Results.BadRequest(new { error = "BadgeCode є обов'язковим." });
+    }
+
+    if (!IsValidWorkerCredential(request.BadgeCode, requireQrToken))
+    {
+        return ForbiddenWorkerCredentialResult();
+    }
+
+    var shift = await repository.GetActiveShiftAsync(cancellationToken);
+    var employee = await repository.GetEmployeeByBadgeAsync(request.BadgeCode, cancellationToken);
+    if (employee is null || !employee.IsActive)
+    {
+        return Results.NotFound(new { error = $"Робітника {request.BadgeCode} не знайдено." });
+    }
+
+    var attendance = await repository.CheckInEmployeeAsync(shift.Id, employee.Id, DateTimeOffset.UtcNow, cancellationToken);
+    return Results.Ok(attendance);
+});
+
+app.MapPost("/api/attendance/check-out", async (
+    AttendanceBadgeRequest request,
+    FactoryProfile profile,
+    IKpiRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    if (!profile.EnablePersonalCheckIn)
+    {
+        return Results.Json(
+            new { error = "Персональний check-out вимкнено профілем підприємства.", errorCode = "FEATURE_DISABLED" },
+            statusCode: StatusCodes.Status403Forbidden);
+    }
+
+    if (string.IsNullOrWhiteSpace(request.BadgeCode))
+    {
+        return Results.BadRequest(new { error = "BadgeCode є обов'язковим." });
+    }
+
+    if (!IsValidWorkerCredential(request.BadgeCode, requireQrToken))
+    {
+        return ForbiddenWorkerCredentialResult();
+    }
+
+    var shift = await repository.GetActiveShiftAsync(cancellationToken);
+    var employee = await repository.GetEmployeeByBadgeAsync(request.BadgeCode, cancellationToken);
+    if (employee is null || !employee.IsActive)
+    {
+        return Results.NotFound(new { error = $"Робітника {request.BadgeCode} не знайдено." });
+    }
+
+    var attendance = await repository.CheckOutEmployeeAsync(shift.Id, employee.Id, DateTimeOffset.UtcNow, cancellationToken);
+    return attendance is null
+        ? Results.NotFound(new { error = $"Для робітника {employee.BadgeCode} немає активного check-in у поточній зміні." })
+        : Results.Ok(attendance);
+});
+
+app.MapGet("/api/downtime/active", async (
+    IKpiRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    var activeShift = await repository.GetActiveShiftAsync(cancellationToken);
+    return Results.Ok(await repository.GetActiveDowntimeAsync(activeShift.Id, cancellationToken));
+});
+
+app.MapGet("/api/downtime/shift", async (
+    HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
+    IKpiRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Supervisor, rateLimiter);
+    if (!decision.Allowed)
+    {
+        return decision.ErrorResult!;
+    }
+
+    var activeShift = await repository.GetActiveShiftAsync(cancellationToken);
+    return Results.Ok(await repository.GetShiftDowntimeLogsAsync(activeShift.Id, cancellationToken));
+});
+
+app.MapPost("/api/downtime/start", async (
+    HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
+    StartDowntimeRequest request,
+    FactoryProfile profile,
+    IKpiRepository repository,
+    IDomainEventDispatcher eventDispatcher,
+    IHubContext<KpiBoardHub> hubContext,
+    CancellationToken cancellationToken) =>
+{
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Supervisor, rateLimiter);
+    if (!decision.Allowed)
+    {
+        return decision.ErrorResult!;
+    }
+
+    if (!profile.EnableShopDowntime)
+    {
+        return Results.Json(
+            new { error = "Облік простоїв цеху вимкнено профілем підприємства.", errorCode = "FEATURE_DISABLED" },
+            statusCode: StatusCodes.Status403Forbidden);
+    }
+
+    if (string.IsNullOrWhiteSpace(request.ReasonCode) ||
+        string.IsNullOrWhiteSpace(request.ReasonText) ||
+        string.IsNullOrWhiteSpace(request.StartedBy))
+    {
+        return Results.BadRequest(new { error = "ReasonCode, ReasonText та StartedBy є обов'язковими." });
+    }
+
+    var activeShift = await repository.GetActiveShiftAsync(cancellationToken);
+    var startedAtUtc = DateTimeOffset.UtcNow;
+
+    try
+    {
+        var created = await repository.StartDowntimeAsync(
+            activeShift.Id,
+            request.WorkstationTypeId,
+            request.ReasonCode,
+            request.ReasonText,
+            request.StartedBy,
+            startedAtUtc,
+            cancellationToken);
+
+        await eventDispatcher.DispatchAsync(
+            new FactoryDomainEvent(
+                "DowntimeStarted",
+                startedAtUtc,
+                activeShift.Id,
+                new Dictionary<string, object?>
+                {
+                    ["downtimeId"] = created.Id,
+                    ["workstationTypeId"] = created.WorkstationTypeId,
+                    ["reasonCode"] = created.ReasonCode,
+                    ["reasonText"] = created.ReasonText,
+                    ["startedBy"] = created.StartedBy
+                }),
+            cancellationToken);
+
+        await hubContext.Clients.All.SendAsync(
+            "FactoryUpdated",
+            new { kind = "downtime_started", downtimeId = created.Id },
+            cancellationToken);
+
+        return Results.Created($"/api/downtime/{created.Id}", created);
+    }
+    catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.ForeignKeyViolation)
+    {
+        return Results.BadRequest(new { error = "Вказаний тип робочого місця не знайдено." });
+    }
+});
+
+app.MapPost("/api/downtime/{id:long}/stop", async (
+    HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
+    long id,
+    StopDowntimeRequest request,
+    FactoryProfile profile,
+    IKpiRepository repository,
+    IDomainEventDispatcher eventDispatcher,
+    IHubContext<KpiBoardHub> hubContext,
+    CancellationToken cancellationToken) =>
+{
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Supervisor, rateLimiter);
+    if (!decision.Allowed)
+    {
+        return decision.ErrorResult!;
+    }
+
+    if (!profile.EnableShopDowntime)
+    {
+        return Results.Json(
+            new { error = "Облік простоїв цеху вимкнено профілем підприємства.", errorCode = "FEATURE_DISABLED" },
+            statusCode: StatusCodes.Status403Forbidden);
+    }
+
+    if (string.IsNullOrWhiteSpace(request.EndedBy))
+    {
+        return Results.BadRequest(new { error = "EndedBy є обов'язковим." });
+    }
+
+    var endedAtUtc = DateTimeOffset.UtcNow;
+    var stopped = await repository.StopDowntimeAsync(id, request.EndedBy, endedAtUtc, cancellationToken);
+    if (stopped is null)
+    {
+        return Results.NotFound(new { error = $"Активний запис простою #{id} не знайдено." });
+    }
+
+    await eventDispatcher.DispatchAsync(
+        new FactoryDomainEvent(
+            "DowntimeStopped",
+            endedAtUtc,
+            stopped.ShiftId,
+            new Dictionary<string, object?>
+            {
+                ["downtimeId"] = stopped.Id,
+                ["endedBy"] = stopped.EndedBy,
+                ["endedAt"] = stopped.EndedAt
+            }),
+        cancellationToken);
+
+    await hubContext.Clients.All.SendAsync(
+        "FactoryUpdated",
+        new { kind = "downtime_stopped", downtimeId = stopped.Id },
+        cancellationToken);
+
+    return Results.Ok(stopped);
+});
+
+app.MapGet("/api/rework/queue", async (
+    HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
+    string? status,
+    IKpiRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Supervisor, rateLimiter);
+    if (!decision.Allowed)
+    {
+        return decision.ErrorResult!;
+    }
+
+    var effectiveStatus = string.IsNullOrWhiteSpace(status) ? "pending" : status;
+    return Results.Ok(await repository.GetReworkQueueAsync(effectiveStatus, cancellationToken));
+});
+
+app.MapPost("/api/rework/{id:long}/resolve", async (
+    HttpContext httpContext,
+    RoleAuthHelper roleAuth,
+    PinAuthRateLimiter rateLimiter,
+    long id,
+    ResolveReworkRequest request,
+    FactoryProfile profile,
+    IKpiRepository repository,
+    IHubContext<KpiBoardHub> hubContext,
+    CancellationToken cancellationToken) =>
+{
+    var decision = roleAuth.Authorize(httpContext, SystemRoles.Supervisor, rateLimiter);
+    if (!decision.Allowed)
+    {
+        return decision.ErrorResult!;
+    }
+
+    if (!profile.EnableRework)
+    {
+        return Results.Json(
+            new { error = "Черга доробки вимкнена профілем підприємства.", errorCode = "FEATURE_DISABLED" },
+            statusCode: StatusCodes.Status403Forbidden);
+    }
+
+    if (string.IsNullOrWhiteSpace(request.ResolvedBy))
+    {
+        return Results.BadRequest(new { error = "ResolvedBy є обов'язковим." });
+    }
+
+    var result = await repository.ResolveReworkItemAtomicAsync(
+        id,
+        request.Repaired,
+        request.ResolvedBy,
+        DateTimeOffset.UtcNow,
+        cancellationToken);
+
+    if (!result.Success)
+    {
+        return result.ErrorCode switch
+        {
+            "NOT_FOUND" => Results.NotFound(new { error = result.ErrorMessage, errorCode = result.ErrorCode }),
+            "ALREADY_RESOLVED" or "SALE_IMMUTABLE" =>
+                Results.Conflict(new { error = result.ErrorMessage, errorCode = result.ErrorCode }),
+            _ => Results.BadRequest(new { error = result.ErrorMessage, errorCode = result.ErrorCode })
+        };
+    }
+
+    await hubContext.Clients.All.SendAsync(
+        "FactoryUpdated",
+        new { kind = "rework_resolved", reworkId = id, repaired = request.Repaired },
+        cancellationToken);
+
+    return Results.Ok(result);
 });
 
 app.MapGet("/api/employees", async (IKpiRepository repository, CancellationToken cancellationToken) =>
@@ -1178,38 +1671,111 @@ static async Task<ShiftExecutionContext> LoadShiftContextAsync(
     var activeShift = activeShiftTask.Result;
     var employees = employeesTask.Result;
     var operations = operationsTask.Result;
-    var auxiliaryLogs = await repository.GetShiftAuxiliaryLogsAsync(activeShift.Id, cancellationToken: cancellationToken);
+    var auxiliaryLogsTask = repository.GetShiftAuxiliaryLogsAsync(activeShift.Id, cancellationToken: cancellationToken);
+    var attendanceTask = repository.GetShiftAttendanceAsync(activeShift.Id, cancellationToken);
+    var downtimeLogsTask = repository.GetShiftDowntimeLogsAsync(activeShift.Id, cancellationToken);
+    await Task.WhenAll(auxiliaryLogsTask, attendanceTask, downtimeLogsTask);
+
+    var nowUtc = DateTimeOffset.UtcNow;
     var operationById = operations.ToDictionary(operation => operation.Id);
     var snapshot = cache.GetBoardSnapshot();
     var hoursWorked = EarnedHoursCalculator.CalculateElapsedShiftHours(
         activeShift.StartedAt,
-        DateTimeOffset.UtcNow,
+        nowUtc,
         multiplierPolicy.StandardShiftHours);
 
     return new ShiftExecutionContext(
         activeShift,
         employees,
         operationById,
-        auxiliaryLogs,
+        auxiliaryLogsTask.Result,
+        attendanceTask.Result,
+        downtimeLogsTask.Result,
         snapshot,
-        hoursWorked);
+        hoursWorked,
+        nowUtc);
+}
+
+static decimal CalculateOverlappingDowntimeHours(
+    DateTimeOffset windowStartUtc,
+    DateTimeOffset windowEndUtc,
+    IReadOnlyList<ShopDowntimeLog> downtimeLogs,
+    decimal maxHours)
+{
+    if (downtimeLogs.Count == 0 || windowEndUtc <= windowStartUtc || maxHours <= 0m)
+    {
+        return 0m;
+    }
+
+    var intervals = new List<(DateTimeOffset Start, DateTimeOffset End)>();
+    foreach (var log in downtimeLogs)
+    {
+        var start = log.StartedAt > windowStartUtc ? log.StartedAt : windowStartUtc;
+        var logEnd = log.EndedAt ?? windowEndUtc;
+        var end = logEnd < windowEndUtc ? logEnd : windowEndUtc;
+        if (end > start)
+        {
+            intervals.Add((start, end));
+        }
+    }
+
+    if (intervals.Count == 0)
+    {
+        return 0m;
+    }
+
+    intervals.Sort((left, right) => left.Start.CompareTo(right.Start));
+    var currentStart = intervals[0].Start;
+    var currentEnd = intervals[0].End;
+    double totalSeconds = 0d;
+
+    for (var i = 1; i < intervals.Count; i++)
+    {
+        if (intervals[i].Start <= currentEnd)
+        {
+            if (intervals[i].End > currentEnd)
+            {
+                currentEnd = intervals[i].End;
+            }
+        }
+        else
+        {
+            totalSeconds += (currentEnd - currentStart).TotalSeconds;
+            currentStart = intervals[i].Start;
+            currentEnd = intervals[i].End;
+        }
+    }
+
+    totalSeconds += (currentEnd - currentStart).TotalSeconds;
+    var hours = (decimal)(totalSeconds / 3600d);
+    return Math.Round(Math.Min(maxHours, Math.Max(0m, hours)), 4);
 }
 
 static IReadOnlyList<EmployeePayrollRowDto> BuildEmployeePayrollRows(
+    Shift activeShift,
     IReadOnlyList<Employee> employees,
     IReadOnlyDictionary<int, Operation> operationById,
     IReadOnlyDictionary<int, IReadOnlyDictionary<int, OperationStats>> snapshot,
     IReadOnlyList<AuxiliaryWorkLog> auxiliaryLogs,
-    decimal hoursWorked,
+    IReadOnlyList<EmployeeShiftAttendance> attendanceLogs,
+    IReadOnlyList<ShopDowntimeLog> downtimeLogs,
+    DateTimeOffset nowUtc,
     KpiMultiplierPolicy multiplierPolicy,
+    IKpiPayPolicy payPolicy,
+    IShiftTimePolicy shiftTimePolicy,
     decimal? baseHourlyRate)
 {
     var logsByEmployee = auxiliaryLogs
         .GroupBy(log => log.EmployeeId)
         .ToDictionary(group => group.Key, group => (IReadOnlyList<AuxiliaryWorkLog>)group.ToList());
 
+    var attendanceByEmployee = attendanceLogs
+        .GroupBy(item => item.EmployeeId)
+        .ToDictionary(group => group.Key, group => group.First());
+
     var activeEmployeeIds = snapshot.Keys
         .Union(logsByEmployee.Keys)
+        .Union(attendanceByEmployee.Keys)
         .ToHashSet();
 
     var results = new List<EmployeePayrollRowDto>();
@@ -1231,15 +1797,33 @@ static IReadOnlyList<EmployeePayrollRowDto> BuildEmployeePayrollRows(
             ? foundLogs
             : [];
 
+        attendanceByEmployee.TryGetValue(employee.Id, out var attendance);
+        var employeeShiftHours = shiftTimePolicy.CalculateShiftHours(
+            activeShift,
+            nowUtc,
+            multiplierPolicy.StandardShiftHours,
+            attendance?.CheckedInAt,
+            attendance?.CheckedOutAt);
+
+        var windowStart = attendance?.CheckedInAt ?? activeShift.StartedAt;
+        var windowEnd = attendance?.CheckedOutAt ?? nowUtc;
+        var systemicDowntimeHours = CalculateOverlappingDowntimeHours(
+            windowStart,
+            windowEnd,
+            downtimeLogs,
+            employeeShiftHours);
+
         var summary = EarnedHoursCalculator.CalculateShiftSummary(
             employee.Id,
-            hoursWorked,
+            employeeShiftHours,
             entries,
             employeeLogs,
-            multiplierPolicy);
+            multiplierPolicy,
+            payPolicy,
+            systemicDowntimeHours);
 
         decimal? estimatedPay = baseHourlyRate.HasValue
-            ? EarnedHoursCalculator.CalculateShiftPay(summary, baseHourlyRate.Value)
+            ? EarnedHoursCalculator.CalculateShiftPay(summary, baseHourlyRate.Value, payPolicy)
             : null;
 
         results.Add(new EmployeePayrollRowDto(
@@ -1260,8 +1844,11 @@ internal sealed record ShiftExecutionContext(
     IReadOnlyList<Employee> Employees,
     IReadOnlyDictionary<int, Operation> OperationById,
     IReadOnlyList<AuxiliaryWorkLog> AuxiliaryLogs,
+    IReadOnlyList<EmployeeShiftAttendance> Attendance,
+    IReadOnlyList<ShopDowntimeLog> DowntimeLogs,
     IReadOnlyDictionary<int, IReadOnlyDictionary<int, OperationStats>> Snapshot,
-    decimal HoursWorked);
+    decimal HoursWorked,
+    DateTimeOffset NowUtc);
 
 public partial class Program
 {
