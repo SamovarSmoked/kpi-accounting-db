@@ -1,9 +1,18 @@
 ---
 id: qr-badges-and-tspl-printing
-type: domain
-tags: [domain, qr, tspl, bluetooth, antifraud, kpi-system]
-summary: "Персональні QR-токени KPIW, спрощений ATM-кіоск /kiosk («2 піки»), нормалізація UKR->ENG та TSPL2-друк 30×20 мм"
+title: "QR-бейджі, ATM-кіоск і TSPL-друк"
+kind: domain
+status: active
+area: [hardware, frontend, rbac]
 updated: 2026-12-24
+summary: "Токени KPIW, спрощений ATM-кіоск /kiosk («2 піки»), UKR->ENG та TSPL2-друк 30×20 мм"
+aliases: [TSPL2, RFCOMM, KPIW]
+tags:
+  - kind/domain
+  - status/active
+  - area/hardware
+  - area/frontend
+  - area/rbac
 ---
 
 # QR-бейджі працівників, кіоск і TSPL-друк
@@ -14,21 +23,20 @@ updated: 2026-12-24
 - **Перевипуск (відкликання):** `POST /api/employees/{id}/regenerate-qr` (доступно лише `admin`) миттєво робить старий бейдж недійсним.
 
 ## 2. Спрощений ATM-кіоск `/kiosk` (`KioskTerminalView.tsx`)
-- **Принцип «банкомат»:** немає верхнього меню, немає `<select>` робітників, немає `datalist` палет, технічні коди сховані.
-- **Стан 1 (Очікування):** велика підказка **«ВІДСКАНУЙТЕ ВАШ БЕЙДЖ»**.
-- **Стан 2 (30 с сесія):** привітання, зроблені штуки й темп у %, велике поле **«ВІДСКАНУЙТЕ ПАЛЕТУ»** і лише 2 сенсорні кнопки (**«Є брак»** `- / +` та **«Інша робота»**).
-- **Сканер без проблем:** глобальне перехоплення keyboard-wedge подій, автонормалізація розкладки `UKR→ENG` (`scannerInput.ts`), звуковий фідбек і людські пояснення помилок.
-- **Налаштування дільниці:** сховані за іконкою шестерні під PIN майстра (`1234` / `KPI_SUPERVISOR_PIN`).
+- **Принцип «банкомат»:** немає верхнього меню, `<select>` робітників, `datalist` палет чи технічних кодів.
+- **Стан 1 (Очікування):** підказка **«ВІДСКАНУЙТЕ ВАШ БЕЙДЖ»**.
+- **Стан 2 (30 с сесія):** привітання, зроблені штуки й темп у %, поле **«ВІДСКАНУЙТЕ ПАЛЕТУ»** і 2 кнопки (**«Є брак»** `- / +` та **«Інша робота»**).
+- **Сканер:** глобальне перехоплення keyboard-wedge, автонормалізація `UKR→ENG` (`scannerInput.ts`), звук і людські помилки.
+- **Налаштування дільниці:** сховані за іконкою шестерні під PIN майстра (`KPI_SUPERVISOR_PIN`, dev-дефолт `1234`).
 
-## 3. TSPL2-друк етикеток (`useTsplPrinter.ts` + `tsplPrinter.ts` + `BluetoothTsplPrinterService`)
-- **Формат за замовчуванням:** компактний **`30×20 мм`** (перевірено на фізичному Bluetooth-принтері `66:32:03:25:46:FC`), також доступні `40×30`, `50×30`, `58×40`.
-- **Безпека:** санітизація TSPL-рядків (видалення керівних символів і заміна `"` на `'`), таймаути Winsock `5000 мс` і ліміт розміру `8192` символи.
-- **4 канали:** Windows Bluetooth Classic (`RFCOMM`), Web Bluetooth (`BLE`), Web Serial (`COM/USB`), браузерний друк / `.tspl`.
+## 3. TSPL2-друк етикеток (`useTsplPrinter.ts` + `BluetoothTsplPrinterService`)
+- **Формат за замовчуванням:** **`30×20 мм`** (перевірено на Bluetooth-принтері `66:32:03:25:46:FC`), також є `40×30`, `50×30`, `58×40`.
+- **Безпека:** санітизація TSPL-рядків (видалення керівних символів, `"` → `'`), таймаути Winsock `5000 мс` і ліміт `8192` символи.
+- **4 канали:** Windows BT Classic (`RFCOMM`), Web Bluetooth (`BLE`), Web Serial (`COM/USB`), браузерний друк / `.tspl`.
 
 ## Зв'язки
 - [[00_INDEX]]
-- [[Identification_and_Pallets]]
+- [[Pallet_Lifecycle_and_Routes]]
 - [[Antifraud_Controls]]
-- [[Modules_and_Event_Flow]]
-- [[Postgres_Schema]]
-- [[Branch_Current_Roles_and_Kiosk_UX]]
+- [[Frontend_SPA_and_Views]]
+- [[DevOps_Backups_and_Runbook]]

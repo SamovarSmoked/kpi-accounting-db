@@ -1,34 +1,44 @@
 ---
 id: current-status-and-roadmap
-type: status
-tags: [status, roadmap, kpi-system]
-summary: "Головна карта поточного стану kpi-system та 4 виділених гілок розвитку: поточна (ролі/кіоск) + Варіант Б + Директор/Симулятор + Продакшн/ERP"
+title: "Поточний статус і Roadmap"
+kind: moc
+status: active
+area: [governance, kpi]
 updated: 2026-12-24
+summary: "Єдина стартова точка нового чату: поточний зріз main/dev, 7 островів розвитку та пріоритети P0/P1/P2"
+tags:
+  - kind/moc
+  - status/active
+  - area/governance
+  - area/kpi
 ---
 
-# Поточний статус і Roadmap
+# Поточний статус і Roadmap (старт нового чату)
 
-**Поточний стан (2026-12-24):** завершено фундамент БД, розрахунку КПІ, жорстких індивідуальних техмаршрутів (`product_routes`), друку `TSPL2` `30×20 мм`, **розділення 3 ролей + слот `director`**, RBAC із rate-limit (`401`/`403`/`429`), спрощений ATM-кіоск `/kiosk`, SVG-аналітику ККД і перформанс-оптимізації на гілці **`dev-roles-and-kiosk-ux`**.
+**Стан (2026-12-24):** `dev`, `main` і `dev-roles-and-kiosk-ux` синхронізовані локально (готові до `git push origin`). Завершено фундамент БД, жорсткі техмаршрути (`product_routes`), друк `TSPL2` `30×20 мм`, розділення ролей (`worker`/`supervisor`/`admin` + слот `director`), RBAC (`401`/`403`/`429`), ATM-кіоск `/kiosk`, SVG-аналітику зміни та оптимізації швидкодії.
+**Якість:** `63/63` unit-тестів, `20/20` `Testcontainers.PostgreSql`, `0` коментарів у коді й SQL, `validate-vault.ps1` контролює Obsidian-базу.
 
-**Перевірка якості:** `63/63` unit-тестів, `20/20` інтеграційних тестів (`Testcontainers.PostgreSql`), `0` коментарів у коді й SQL, жива QA-перевірка у браузері на `http://localhost:5000`.
+## 7 вертикальних островів (`docs/kpi_divide_and_conquer_plan.html`)
+1. **Ядро БД, RAM-кеш і КПІ** — **готово (100%)**.
+2. **Залізні маршрути і QR/TSPL** — **готово (100%)**.
+3. **Ролі, RBAC, ATM-кіоск і ККД-аналітика** — **95%** (фінальний живий прогін `/kiosk` із телефону).
+4. **Варіант Б: партії + серійники** — [[Branch_Next_Hybrid_Tracking_Option_B]] (`P1`).
+5. **Директор `/director` + `KpiSystem.Simulator`** — [[Branch_Next_Director_Analytics_and_Simulator]] (`P1/P2`).
+6–7. **Розширений антифрод + продакшн-деплой і ERP** — [[Branch_Future_Production_and_Integrations]].
 
-## Актуальна карта гілок розвитку
-1. **Поточна (в роботі):** [[Branch_Current_Roles_and_Kiosk_UX]] — рольова модель (`worker` / `supervisor` / `admin` + резерв `director`), `/kiosk` / `/supervisor` / `/admin` / `/tv`, аналітика зміни та оптимізації швидкодії.
-2. **Наступна (запланована):** [[Branch_Next_Hybrid_Tracking_Option_B]] — Варіант Б гібридного обліку (`production_batches`, `products.tracking_mode`, єдина таблиця `pallets` із `unit_kind`, `batch_id`, `parent_pallet_id`).
-3. **Наступна (запланована):** [[Branch_Next_Director_Analytics_and_Simulator]] — окремий кабінет `/director` (read-only), Digital Twin / Chaos Simulator (`KpiSystem.Simulator`) і настільне тестування.
-4. **Майбутня:** [[Branch_Future_Production_and_Integrations]] — `docker-compose.prod.yml` (Caddy + HTTPS), `defect_return`, `station_id`, `ITelemetryAdapter` та легкий Outbox для ERP.
+## Найближчі пріоритети (`P0 / P1 / P2`)
+- **`P0` (зараз):** живий UX-прогін `/kiosk` із телефону (`UKR→ENG`, 30 с таймер, брак `- / +`) + `git push origin main dev dev-roles-and-kiosk-ux` ([[DevOps_Backups_and_Runbook]]).
+- **`P1` (далі):** вибір першої гілки наступної хвилі — Варіант Б (бізнес-ROI) або `KpiSystem.Simulator` (інженерний ROI перевірки КПІ/антифроду).
+- **`P2` (фон):** конкурентні тести `/api/analytics/shift`, санітизація TSPL і `X-Forwarded-For` для `PinAuthRateLimiter` ([[Known_Risks_and_Tech_Debt]]).
 
 ## Зв'язки
 - [[00_INDEX]]
 - [[RULES]]
-- [[Tech_Stack]]
-- [[Modules_and_Event_Flow]]
-- [[Postgres_Schema]]
-- [[Antifraud_Controls]]
-- [[KPI_Decomposition_and_Formulas]]
-- [[Identification_and_Pallets]]
-- [[QR_Badges_and_TSPL_Printing]]
-- [[Branch_Current_Roles_and_Kiosk_UX]]
+- [[DevOps_Backups_and_Runbook]]
+- [[Known_Risks_and_Tech_Debt]]
 - [[Branch_Next_Hybrid_Tracking_Option_B]]
 - [[Branch_Next_Director_Analytics_and_Simulator]]
 - [[Branch_Future_Production_and_Integrations]]
+- [[ADR-001_TimeBox_ShiftRatio_15pct]]
+- [[ADR-003_Hybrid_OptionB_Unified_Pallets]]
+- [[ADR-004_Role_Split_And_Pin_RBAC]]

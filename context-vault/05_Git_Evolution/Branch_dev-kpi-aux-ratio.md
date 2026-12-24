@@ -1,29 +1,33 @@
 ---
 id: branch-dev-kpi-aux-ratio
-type: git-branch
-tags: [git-branch, git, kpi-system]
-summary: "Гілка dev-kpi-aux-ratio: політика Time-Box 15%, React Web UI, QR-бейджі та Bluetooth TSPL (HEAD 485c348, злита в dev/main)"
-updated: 2026-12-23
+title: "Гілка dev-kpi-aux-ratio (архів)"
+kind: git
+status: archived
+area: [kpi, frontend, hardware]
+updated: 2026-12-24
+summary: "Завершена й злита у dev/main гілка 485c348: Time-Box 15%, React SPA, QR-токени та Bluetooth TSPL"
+tags:
+  - kind/git
+  - status/archived
+  - area/kpi
+  - area/frontend
+  - area/hardware
 ---
 
 # Гілка `dev-kpi-aux-ratio`
 
-- **Статус:** `dev-kpi-aux-ratio` і `origin/dev-kpi-aux-ratio` синхронізовані на коміті `485c348` (2026-12-22); **fast-forward злита** у `dev` та `main` (2026-12-23).
-- **Точка відгалуження:** `f4ad6fc` (плюс merge з `dev` `b80decd`).
-- **Роль:** переможець порівняння Time-Box і база для веб-інтерфейсу, QR-токенів і друку етикеток.
+- **Коміт завершення:** `485c348` (`origin/dev-kpi-aux-ratio`, відгалужена від `f4ad6fc`).
+- **Статус:** переможець порівняння політик Time-Box; **злита** в [[Branch_dev]] і [[Branch_main]].
 
-## Повний список комітів гілки (після `f4ad6fc`)
-1. `2486fa2` — `Added features for shift ratio 15 percent auxiliary timebox policy` (`ShiftRatioTimeBoxPolicy`: 72 хв для 8-год зміни, 108 хв для 12-год).
-2. `c3aae0e` — `Merge branch 'dev' into dev-kpi-aux-ratio` (підтягнуто `b80decd`).
-3. `1a24e5b` — `Added features for worker qr generator and bluetooth hardware roadmap`.
-4. `e048814` — `Added features for initial react web ui and spa integration` (`src/kpi-web/` + multi-stage `Dockerfile` + GitHub Actions CI).
-5. `6b67ac1` — `Added features for employee qr token generation and regeneration` (`KPIW:<BADGE>:<12HEX>`).
-6. `3fcbe37` — `Added features for qr code generator tspl printer sync and two beep terminal`.
-7. `8e98ebd` — `Added features for server bluetooth rfcomm tspl printer endpoint and ui toggle` (перевірено на фізичному `TSPL2` Bluetooth-принтері).
-8. `485c348` — `Added features for qr badges and tspl printing obsidian vault documentation`.
-
-## Подальший розвиток
-- Від цієї гілки створено [[Branch_dev-antifraud-strict-route]] для закриття дірок безпеки, знайдених під час аудиту коду.
+## Основні коміти
+1. `2486fa2` — `ShiftRatioTimeBoxPolicy` (`15%`: `72 хв` / 8 год, `108 хв` / 12 год).
+2. `c3aae0e` — merge з `dev` (`b80decd`).
+3. `1a24e5b` — концепція генератора QR працівника та Bluetooth-друку.
+4. `e048814` — перший React + TypeScript + Tailwind SPA, multi-stage `Dockerfile` і CI.
+5. `6b67ac1` — персональні токени `KPIW:<BADGE>:<12HEX>` із перевипуском.
+6. `3fcbe37` — генератор QR, синхронізація TSPL і режим «2 піки».
+7. `8e98ebd` — серверний Windows Bluetooth Classic RFCOMM endpoint.
+8. `485c348` — оновлення документації QR-бейджів і TSPL-друку.
 
 ## Зв'язки
 - [[Git_Evolution_Hub]]

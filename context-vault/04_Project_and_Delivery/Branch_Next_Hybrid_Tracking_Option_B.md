@@ -1,38 +1,40 @@
 ---
 id: branch-next-hybrid-tracking-option-b
-type: branch-planned
-tags: [branch-planned, hybrid-tracking, batches, kpi-system]
-summary: "Наступна гілка (Варіант Б, Підхід 1 — High ROI): виробничі партії production_batches та опціональний поштучний серійний облік без дублювання маршрутів і кешу"
+title: "Roadmap: Варіант Б (партії + серійники)"
+kind: roadmap
+status: planned
+area: [database, backend, frontend]
 updated: 2026-12-24
+summary: "Запланована гілка: production_batches, tracking_mode і єдина таблиця pallets для партій та серійників"
+tags:
+  - kind/roadmap
+  - status/planned
+  - area/database
+  - area/backend
+  - area/frontend
 ---
 
 # Гілка (наступна): Варіант Б — Гібридний облік партій і серійників
 
-## Чому саме цей підхід (високий ROI)
-Замість створення окремих таблиць `serialized_units` / `unit_scan_events` (що подвоїло б код перевірки маршрутів, антифроду, КПІ та кешу), розширюємо існуючу єдину модель руху:
+## Чому обрано єдину модель (High ROI)
+Замість окремих таблиць `serialized_units` / `unit_scan_events` (що подвоїли б код маршрутів, антифроду, КПІ та кешу), розширюємо існуючу модель руху ([[ADR-003_Hybrid_OptionB_Unified_Pallets]]):
 
-1. **Нова таблиця `production_batches`:**
-   - виробниче замовлення / партія (`code`, `product_id`, `planned_qty`, `status`, `due_date`) — дає відповідь «на скільки % закрите замовлення і де застрягла решта».
-2. **Поле `products.tracking_mode`:**
-   - `batch_container` — облік лотками/палетами (за замовчуванням для масовки);
-   - `serialized_unit` — кожен виріб має власний QR/UID/серійник (для електроніки й гарантійного ремонту).
-3. **Розширення `pallets` (єдина сутність руху):**
-   - `unit_kind`: `pallet` | `unit`;
-   - `batch_id`: посилання на `production_batches`;
-   - `parent_pallet_id`: агрегація готових серійних одиниць у коробку/палету на етапі пакування.
+1. **Нова таблиця `production_batches`:** виробниче замовлення (`code`, `product_id`, `planned_qty`, `status`, `due_date`) — показує % закриття замовлення й вузькі місця.
+2. **Поле `products.tracking_mode`:** `batch_container` (лотки/палети за замовчуванням) або `serialized_unit` (індивідуальний QR/UID/серійник).
+3. **Розширення `pallets`:** `unit_kind` (`pallet | unit`), `batch_id` (FK на `production_batches`) та `parent_pallet_id` (агрегація серійників у коробку/палету).
 
-## Що залишається незмінним
-- Ті самі `product_routes`, `scan_events` (`append-only`), тригер `fn_handle_pallet_stage_transition()` і `ShiftBoardCache` за $O(1)$.
+## Що не змінюється
+- Ті самі `product_routes`, `scan_events` (`append-only`), тригер `fn_handle_pallet_stage_transition()` та `ShiftBoardCache` за $O(1)$.
 
-## Вимоги до UI
-- У `/admin`: вибір `tracking_mode` при створенні виробу.
-- У `/supervisor`: запуск виробничих партій і друк пачки QR (палет або серійників).
-- У `/kiosk`: на етапі пакування — простий режим прив'язки `N` серійників у спільну палету.
+## Зміни в UI
+- `/admin`: вибір `tracking_mode` при створенні виробу.
+- `/supervisor`: запуск партій і пакетний друк QR.
+- `/kiosk`: режим пакування `N` серійників у спільну палету.
 
 ## Зв'язки
 - [[Current_Status_and_Roadmap]]
 - [[00_INDEX]]
-- [[Identification_and_Pallets]]
-- [[Postgres_Schema]]
-- [[Branch_Current_Roles_and_Kiosk_UX]]
+- [[Pallet_Lifecycle_and_Routes]]
+- [[Postgres_Tables_and_Model]]
+- [[ADR-003_Hybrid_OptionB_Unified_Pallets]]
 - [[Branch_Next_Director_Analytics_and_Simulator]]

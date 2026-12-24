@@ -1,25 +1,33 @@
 ---
 id: branch-future-production-and-integrations
-type: branch-future
-tags: [branch-future, deploy, erp, antifraud, kpi-system]
-summary: "Майбутня гілка: продакшн-деплой (Caddy + HTTPS), розширений антифрод (defect_return, station_id) та інтеграція з ERP/телеметрією"
+title: "Roadmap: Продакшн-деплой, антифрод і ERP"
+kind: roadmap
+status: future
+area: [devops, antifraud, hardware]
 updated: 2026-12-24
+summary: "Майбутня гілка: docker-compose.prod.yml з Caddy/HTTPS, defect_return, station_id і ERP Outbox"
+tags:
+  - kind/roadmap
+  - status/future
+  - area/devops
+  - area/antifraud
+  - area/hardware
 ---
 
 # Гілка (майбутня): Продакшн-деплой, розширений антифрод і ERP
 
 ## 1. Turnkey-деплой (`docker-compose.prod.yml`)
-- Reverse proxy (`Caddy` / `Nginx` з HTTPS) для роботи на будь-якому сервері чи ПК цеху.
-- `.env.example` з обов'язковими не-дефолтними `KPI_SUPERVISOR_PIN`, `KPI_ADMIN_PIN`, `KPI_DIRECTOR_PIN` та паролями БД.
-- Персональний вхід (логін + пароль / бейдж + PIN) для аудиту дій кожного майстра.
+- Reverse proxy (`Caddy` / `Nginx` з HTTPS) і коректна обробка `X-Forwarded-For` для `PinAuthRateLimiter`.
+- `.env.example` із обов'язковими не-дефолтними `KPI_SUPERVISOR_PIN`, `KPI_ADMIN_PIN`, `KPI_DIRECTOR_PIN` і паролями БД.
+- Персональний вхід (логін + пароль / бейдж + PIN) для аудиту кожного майстра ([[Known_Risks_and_Tech_Debt]]).
 
 ## 2. Розширений антифрод
-- **`defect_return` (`append-only`):** атрибуція виявленого на етапі `N` браку конкретному виконавцю етапу `N-1`.
-- **`station_id` + `CONCURRENT_STATIONS`:** виявлення передачі бейджа між фізичними терміналами в короткому часовому вікні.
+- **`defect_return` (`append-only`):** атрибуція браку етапу `N` виконавцю етапу `N-1`.
+- **`station_id` + `CONCURRENT_STATIONS`:** виявлення передачі бейджа між станціями в короткому вікні.
 
-## 3. Зовнішні інтеграції та телеметрія
-- Уніфікований `POST /api/telemetry` + `ITelemetryAdapter` із ідемпотентністю по `external_event_id` (ваги, стенди прошивки, електровикрутки ESP32).
-- Поля `external_id` у довідниках для мапінгу з ERP/1C/Odoo/SAP.
+## 3. Інтеграції та телеметрія
+- `POST /api/telemetry` + `ITelemetryAdapter` із ідемпотентністю по `external_event_id` ([[Telemetry_and_Automation_Vision]]).
+- Поля `external_id` у довідниках під ERP/1C/Odoo/SAP.
 - Легкий **Transactional Outbox** (`outbox_events` + `LISTEN/NOTIFY` + `FOR UPDATE SKIP LOCKED`) та SQL-вітрини (`v_shift_payroll_summary`, `v_antifraud_alerts`).
 - Розширення друку на `ESC/POS` / `ZPL` за потреби.
 
@@ -27,5 +35,7 @@ updated: 2026-12-24
 - [[Current_Status_and_Roadmap]]
 - [[00_INDEX]]
 - [[Antifraud_Controls]]
-- [[Modules_and_Event_Flow]]
+- [[Scan_Event_Lifecycle]]
+- [[Telemetry_and_Automation_Vision]]
+- [[Known_Risks_and_Tech_Debt]]
 - [[Branch_Next_Director_Analytics_and_Simulator]]

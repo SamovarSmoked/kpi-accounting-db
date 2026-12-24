@@ -1,26 +1,30 @@
 ---
 id: branch-dev
-type: git-branch
-tags: [git-branch, git, kpi-system]
-summary: "Гілка dev: інтеграційна гілка розробки (HEAD 485c348, CI green)"
-updated: 2026-12-23
+title: "Гілка dev"
+kind: git
+status: active
+area: [devops]
+updated: 2026-12-24
+summary: "Інтеграційна гілка dev після злиття всіх завершених гілок до ddf34dc та Vault v2"
+tags:
+  - kind/git
+  - status/active
+  - area/devops
 ---
 
 # Гілка `dev`
 
-- **Статус:** `dev` і `origin/dev` синхронізовані на актуальній збірці після fast-forward злиття [[Branch_dev-product-routes]] (2026-12-23).
-- **Попередній успішний CI на `485c348`:** run `51325653281` — `success`.
-- **Попередні успішні CI-прогони:** `51004318021` (`b80decd`, 2026-12-22), `50086169653` (`193c4fb`, 2026-12-17).
-- **Роль:** основна інтеграційна гілка, куди зливаються завершені функціональні гілки перед `main`.
+- **Локальний стан:** містить fast-forward злиття [[Branch_dev-roles-and-kiosk-ux]] (`ddf34dc`) і пакет комітів Vault v2.
+- **Стан `origin/dev`:** перебуває на `21bf9ba` (попередній green CI на `485c348` — run `51325653281`); очікує `git push origin dev`.
+- **Роль:** основна інтеграційна гілка для прийому завершених функціональних гілок перед `main`.
 
-## Основні етапи в історії `dev`
-1. `1d69454` — .NET 10 Domain, `ShiftBoardCache`, CLI, UnitTests.
-2. `607d2f9` — PostgreSQL Dapper repository, `KpiEngineService`, Testcontainers integration tests.
-3. `8ad14c2` → `f208b64` — Obsidian context vault, чистий код без коментарів.
-4. `024bc87` → `193c4fb` — `PaceLimiter`, Minimal API + SignalR, симулятор цеху (20 × 500), Dockerfile та GitHub Actions CI.
-5. `7867b92` → `b80decd` — 5-фазний план, Фаза 1 КПІ (`EarnedHours`, `auxiliary_tasks`, `operation_version`) і оновлення бази знань.
-6. Fast-forward до `485c348` — перенесено результати [[Branch_dev-kpi-aux-ratio]] (Time-Box 15%, React UI, QR-бейджі, Bluetooth TSPL).
-7. Fast-forward злиття [[Branch_dev-antifraud-strict-route]] та [[Branch_dev-product-routes]] (2026-12-23) — суворий маршрут, типи робочих місць, маршрути виробів, кіоск «2 піки», PIN майстра, компактний друк `30×20 мм` і `.agents/` автобекап.
+## Історія інтеграцій
+1. `1d69454` → `f4ad6fc` — ядро .NET 10, `Dapper`, SignalR, `PaceLimiter`, Фаза 1 КПІ.
+2. `485c348` — злито [[Branch_dev-kpi-aux-ratio]] (альтернатива [[Branch_dev-kpi-aux-fixed-60m]] збережена як архів).
+3. `eb53759` — злито [[Branch_dev-antifraud-strict-route]].
+4. `21bf9ba` — злито [[Branch_dev-product-routes]] (включно з `.agents/` автобекапом).
+5. `ddf34dc` — злито [[Branch_dev-roles-and-kiosk-ux]] і синхронізовано з [[Branch_main]].
+6. Vault v2 — консолідація Obsidian-бази, `.gitattributes`, валідатора й ротації бекапів.
 
 ## Зв'язки
 - [[Git_Evolution_Hub]]
@@ -29,3 +33,4 @@ updated: 2026-12-23
 - [[Branch_dev-kpi-aux-fixed-60m]]
 - [[Branch_dev-antifraud-strict-route]]
 - [[Branch_dev-product-routes]]
+- [[Branch_dev-roles-and-kiosk-ux]]

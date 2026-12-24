@@ -1,33 +1,35 @@
 ---
 id: branch-dev-roles-and-kiosk-ux
-type: git-branch
-tags: [git-branch, git, kpi-system]
-summary: "Гілка dev-roles-and-kiosk-ux: розділення ролей, RBAC + PinAuthRateLimiter, маршрути /kiosk /supervisor /admin /tv та SVG-аналітика ККД"
+title: "Гілка dev-roles-and-kiosk-ux (архів)"
+kind: git
+status: archived
+area: [rbac, frontend, backend]
 updated: 2026-12-24
+summary: "Завершена й злита у dev/main гілка ddf34dc: ролі, RBAC/rate-limit, 4 маршрути SPA і SVG-аналітика"
+tags:
+  - kind/git
+  - status/archived
+  - area/rbac
+  - area/frontend
+  - area/backend
 ---
 
 # Гілка `dev-roles-and-kiosk-ux`
 
-- **Базова точка:** відгалужена від `dev` (`21bf9ba`).
-- **Стан:** локальна активна гілка (Шлях 1).
-- **Призначення:** розділення ролей та прав доступу, спрощення UX робочого кіоску, виокремлення кабінетів і додавання погодинної аналітики ККД.
+- **Коміт завершення:** `ddf34dc` (відгалужена від `dev` `21bf9ba`).
+- **Статус:** fast-forward **злита** в [[Branch_dev]] і [[Branch_main]] (2026-12-24).
 
-## Основний обсяг змін
-1. **Рольова модель і сіди:** додано `employees.system_role` (`worker`, `supervisor`, `admin` + зарезервований read-only слот `director`), передзаповнені `SUP-001` (`supervisor`) та `ADM-001` (`admin`).
-2. **Бекенд-RBAC і захист PIN:** розділено Supervisor PIN (`X-Supervisor-Pin` / `X-Role-Pin`, `KPI_SUPERVISOR_PIN`, default `1234`) і Admin PIN (`X-Admin-Pin` / `X-Role-Pin`, `KPI_ADMIN_PIN`, default `9999`), повернення `403 Forbidden` при ескалації прав та `PinAuthRateLimiter` (`429 Too Many Requests`, 5 невдалих спроб / 60 с).
-3. **Розділені маршрути UI:**
-   - `/kiosk` — ATM-термінал у 2 кроки без верхньої навігації, налаштування за Supervisor PIN, нормалізація `UKR→ENG`, глобальне перехоплення keyboard-wedge, без `datalist` палет, зрозумілі помилки, сенсорний stepper браку та aux overlay;
-   - `/supervisor` — операційний кабінет цеху (зміна, aux-підтвердження, палети/QR, огляд і ККД без зарплат);
-   - `/admin` — довідники, маршрути, робочі місця, працівники й ролі, принтер, прев'ю «Аналітика · Директор» із SVG-графіками та payroll;
-   - `/tv` — read-only табло цеху.
-4. **Аналітика зміни:** новий ендпоінт `GET /api/analytics/shift` (погодинні кошики сканів, загальний ККД, воронка палет, розріз за операціями).
-5. **Оптимізації аудиту швидкодії (застосовано):** `LoadShiftContextAsync` + `Task.WhenAll`, SQL `GetPalletStatusSummaryAsync`, кешовані SHA-256 хеші у `RoleAuthHelper`, `PruneStaleKeys` у `PinAuthRateLimiter`, спільний хук `useTsplPrinter`, розділений `loadPayroll`/`hourlyRateRef`, `useCallback` у `App.tsx`, `useMemo` у `ShiftAnalyticsPanel`, фікси `/kiosk` і адаптивний `/tv`.
-6. **Очищення основного графу:** видалено застарілі вузли (`Realtime_Sync`, `Strict_Route_and_Kiosk_Hardening`, `Roles_Kiosk_UX_and_Hybrid_Tracking_Plan`), актуалізовано базові нотатки та створено 4 чіткі гілки розвитку.
-7. **Перевірки:** `63/63` unit-тестів, `20/20` `Testcontainers.PostgreSql`, QA-перевірка у браузері на `http://localhost:5000`.
-
-## Запланована наступна гілка
-- **Варіант Б — гібридний облік (партії + серійні одиниці):** таблиця `production_batches`, `products.tracking_mode` (`batch_container` | `serialized_unit`) та розширення `pallets` полями `unit_kind`, `batch_id`, `parent_pallet_id` без дублювання маршрутів, `scan_events` чи кешу зміни.
+## Зміни в гілці (8 комітів)
+1. `0780574` — рольова модель (`worker`, `supervisor`, `admin`, резерв `director`) і репозиторій аналітики зміни.
+2. `9d44bd6` — RBAC PIN (`401`/`403`), `PinAuthRateLimiter` (`429`) і `GET /api/analytics/shift`.
+3. `277c6ca` — розділені екрани `/kiosk`, `/supervisor`, `/admin`, `/tv` та SVG-графіки (`ShiftAnalyticsPanel`).
+4. `a9f873f` — оновлення Obsidian roadmap і графу еволюції.
+5. `63e9b9c` — паралельні запити `Task.WhenAll`, предзахешовані PIN SHA-256, `GetPalletStatusSummaryAsync`.
+6. `1423806` — спільний хук `useTsplPrinter`, `useMemo`/`useCallback`, фікси `/kiosk` і `/tv`.
+7. `92416be` — чистка основного графу Obsidian і 4 roadmap-вузли.
+8. `ddf34dc` — правила `P0 / P1 / P2` і детальних пояснень «що і чому».
 
 ## Зв'язки
 - [[Git_Evolution_Hub]]
 - [[Branch_dev]]
+- [[Branch_main]]
