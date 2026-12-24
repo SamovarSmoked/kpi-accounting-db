@@ -137,12 +137,6 @@ public sealed record TsplPrinterStatusResponse(
     bool ServerRfcommSupported,
     string DefaultBluetoothMac);
 
-public sealed record PalletStatusSummary(
-    int InProduction,
-    int Packed,
-    int Sold,
-    int Scrapped);
-
 public sealed record OperationThroughputDto(
     int OperationId,
     string OperationCode,

@@ -2,6 +2,8 @@ namespace KpiSystem.Api;
 
 public sealed class PinAuthRateLimiter
 {
+    private const int PruneThreshold = 64;
+
     private readonly int _maxFailedAttempts;
     private readonly TimeSpan _window;
     private readonly object _syncRoot = new();
@@ -53,6 +55,11 @@ public sealed class PinAuthRateLimiter
         var normalizedKey = NormalizeKey(key);
         lock (_syncRoot)
         {
+            if (_failuresByKey.Count > PruneThreshold)
+            {
+                PruneStaleKeys(nowUtc);
+            }
+
             if (!_failuresByKey.TryGetValue(normalizedKey, out var queue))
             {
                 queue = new Queue<DateTimeOffset>();
@@ -70,6 +77,30 @@ public sealed class PinAuthRateLimiter
         lock (_syncRoot)
         {
             _failuresByKey.Remove(normalizedKey);
+        }
+    }
+
+    private void PruneStaleKeys(DateTimeOffset nowUtc)
+    {
+        List<string>? expiredKeys = null;
+        foreach (var pair in _failuresByKey)
+        {
+            Prune(pair.Value, nowUtc);
+            if (pair.Value.Count == 0)
+            {
+                expiredKeys ??= [];
+                expiredKeys.Add(pair.Key);
+            }
+        }
+
+        if (expiredKeys is null)
+        {
+            return;
+        }
+
+        foreach (var expiredKey in expiredKeys)
+        {
+            _failuresByKey.Remove(expiredKey);
         }
     }
 

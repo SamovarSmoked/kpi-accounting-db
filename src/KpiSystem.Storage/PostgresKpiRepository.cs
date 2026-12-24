@@ -34,6 +34,7 @@ public interface IKpiRepository
     Task<Operation?> GetOperationByCodeAsync(string code, CancellationToken cancellationToken = default);
     Task<Operation> AddOperationAsync(string code, string name, decimal normPerHour, decimal kpiWeight, bool isPacking = false, bool isFinalSale = false, int? sequenceOrder = null, int? workstationTypeId = null, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Pallet>> GetPalletsAsync(CancellationToken cancellationToken = default);
+    Task<PalletStatusSummary> GetPalletStatusSummaryAsync(CancellationToken cancellationToken = default);
     Task<Pallet?> GetPalletByQrAsync(string qrCode, CancellationToken cancellationToken = default);
     Task<Pallet> AddPalletAsync(string qrCode, int productId, decimal plannedQty, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Product>> GetProductsAsync(CancellationToken cancellationToken = default);
@@ -559,6 +560,21 @@ public sealed class PostgresKpiRepository : IKpiRepository
         await using var connection = await OpenConnectionAsync(cancellationToken);
         var rows = await connection.QueryAsync<Pallet>(new CommandDefinition(sql, cancellationToken: cancellationToken));
         return rows.AsList();
+    }
+
+    public async Task<PalletStatusSummary> GetPalletStatusSummaryAsync(CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT
+                COUNT(*) FILTER (WHERE status = 'in_production')::int AS InProduction,
+                COUNT(*) FILTER (WHERE status = 'packed')::int AS Packed,
+                COUNT(*) FILTER (WHERE status = 'sold')::int AS Sold,
+                COUNT(*) FILTER (WHERE status = 'scrapped')::int AS Scrapped
+            FROM pallets;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleAsync<PalletStatusSummary>(new CommandDefinition(sql, cancellationToken: cancellationToken));
     }
 
     public async Task<Pallet?> GetPalletByQrAsync(string qrCode, CancellationToken cancellationToken = default)

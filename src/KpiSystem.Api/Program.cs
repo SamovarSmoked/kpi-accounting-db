@@ -79,22 +79,12 @@ app.MapGet("/api/board", async (
     KpiMultiplierPolicy multiplierPolicy,
     CancellationToken cancellationToken) =>
 {
-    var activeShift = await repository.GetActiveShiftAsync(cancellationToken);
-    var employees = await repository.GetEmployeesAsync(cancellationToken);
-    var operations = await repository.GetOperationsAsync(cancellationToken);
-    var auxiliaryLogs = await repository.GetShiftAuxiliaryLogsAsync(activeShift.Id, cancellationToken: cancellationToken);
-    var salesSummary = await repository.GetSalesSummaryAsync(activeShift.Id, cancellationToken);
-
-    var employeeById = employees.ToDictionary(employee => employee.Id);
-    var operationById = operations.ToDictionary(operation => operation.Id);
-    var snapshot = cache.GetBoardSnapshot();
-    var hoursWorked = EarnedHoursCalculator.CalculateElapsedShiftHours(
-        activeShift.StartedAt,
-        DateTimeOffset.UtcNow,
-        multiplierPolicy.StandardShiftHours);
+    var context = await LoadShiftContextAsync(repository, cache, multiplierPolicy, cancellationToken);
+    var salesSummary = await repository.GetSalesSummaryAsync(context.ActiveShift.Id, cancellationToken);
+    var employeeById = context.Employees.ToDictionary(employee => employee.Id);
 
     var rows = new List<BoardRowDto>();
-    foreach (var employeeEntry in snapshot)
+    foreach (var employeeEntry in context.Snapshot)
     {
         if (!employeeById.TryGetValue(employeeEntry.Key, out var employee))
         {
@@ -103,13 +93,13 @@ app.MapGet("/api/board", async (
 
         foreach (var operationEntry in employeeEntry.Value)
         {
-            if (!operationById.TryGetValue(operationEntry.Key, out var operation))
+            if (!context.OperationById.TryGetValue(operationEntry.Key, out var operation))
             {
                 continue;
             }
 
             var stats = operationEntry.Value;
-            var kpi = KpiCalculator.Calculate(stats, operation, hoursWorked);
+            var kpi = KpiCalculator.Calculate(stats, operation, context.HoursWorked);
             rows.Add(new BoardRowDto(
                 employee.Id,
                 employee.BadgeCode,
@@ -133,15 +123,15 @@ app.MapGet("/api/board", async (
         .ToList();
 
     var employeeSummaries = BuildEmployeePayrollRows(
-        employees,
-        operations,
-        snapshot,
-        auxiliaryLogs,
-        hoursWorked,
+        context.Employees,
+        context.OperationById,
+        context.Snapshot,
+        context.AuxiliaryLogs,
+        context.HoursWorked,
         multiplierPolicy,
         baseHourlyRate: null);
 
-    return Results.Ok(new ShiftBoardResponse(activeShift, orderedRows, salesSummary, employeeSummaries));
+    return Results.Ok(new ShiftBoardResponse(context.ActiveShift, orderedRows, salesSummary, employeeSummaries));
 });
 
 app.MapPost("/api/auth/verify", (
@@ -213,14 +203,27 @@ app.MapGet("/api/analytics/shift", async (
         return decision.ErrorResult!;
     }
 
-    var activeShift = await repository.GetActiveShiftAsync(cancellationToken);
-    var employees = await repository.GetEmployeesAsync(cancellationToken);
-    var operations = await repository.GetOperationsAsync(cancellationToken);
-    var pallets = await repository.GetPalletsAsync(cancellationToken);
-    var auxiliaryLogs = await repository.GetShiftAuxiliaryLogsAsync(activeShift.Id, cancellationToken: cancellationToken);
-    var hourlyBuckets = await repository.GetShiftHourlyStatsAsync(activeShift.Id, cancellationToken);
-    var salesSummary = await repository.GetSalesSummaryAsync(activeShift.Id, cancellationToken);
+    var activeShiftTask = repository.GetActiveShiftAsync(cancellationToken);
+    var employeesTask = repository.GetEmployeesAsync(cancellationToken);
+    var operationsTask = repository.GetOperationsAsync(cancellationToken);
+    var palletStatusesTask = repository.GetPalletStatusSummaryAsync(cancellationToken);
+    await Task.WhenAll(activeShiftTask, employeesTask, operationsTask, palletStatusesTask);
 
+    var activeShift = activeShiftTask.Result;
+    var employees = employeesTask.Result;
+    var operations = operationsTask.Result;
+    var palletStatuses = palletStatusesTask.Result;
+
+    var auxiliaryLogsTask = repository.GetShiftAuxiliaryLogsAsync(activeShift.Id, cancellationToken: cancellationToken);
+    var hourlyBucketsTask = repository.GetShiftHourlyStatsAsync(activeShift.Id, cancellationToken);
+    var salesSummaryTask = repository.GetSalesSummaryAsync(activeShift.Id, cancellationToken);
+    await Task.WhenAll(auxiliaryLogsTask, hourlyBucketsTask, salesSummaryTask);
+
+    var auxiliaryLogs = auxiliaryLogsTask.Result;
+    var hourlyBuckets = hourlyBucketsTask.Result;
+    var salesSummary = salesSummaryTask.Result;
+
+    var operationById = operations.ToDictionary(operation => operation.Id);
     var snapshot = cache.GetBoardSnapshot();
     var hoursWorked = EarnedHoursCalculator.CalculateElapsedShiftHours(
         activeShift.StartedAt,
@@ -229,14 +232,13 @@ app.MapGet("/api/analytics/shift", async (
 
     var employeePerformance = BuildEmployeePayrollRows(
         employees,
-        operations,
+        operationById,
         snapshot,
         auxiliaryLogs,
         hoursWorked,
         multiplierPolicy,
         baseHourlyRate: null);
 
-    var operationById = operations.ToDictionary(operation => operation.Id);
     var opTotals = new Dictionary<int, (decimal GoodQty, decimal DefectQty, int PalletsCount)>();
     foreach (var employeeEntry in snapshot)
     {
@@ -257,35 +259,37 @@ app.MapGet("/api/analytics/shift", async (
         }
     }
 
-    var operationBreakdown = operations
-        .Where(operation => operation.IsActive)
-        .OrderBy(operation => operation.SequenceOrder)
-        .Select(operation =>
-        {
-            var stats = opTotals.TryGetValue(operation.Id, out var found) ? found : (0m, 0m, 0);
-            return new OperationThroughputDto(
-                operation.Id,
-                operation.Code,
-                operation.Name,
-                stats.Item1,
-                stats.Item2,
-                stats.Item3);
-        })
-        .ToList();
+    var totalGoodQty = 0m;
+    var totalDefectQty = 0m;
+    var operationBreakdown = new List<OperationThroughputDto>();
+    foreach (var operation in operations.Where(operation => operation.IsActive).OrderBy(operation => operation.SequenceOrder))
+    {
+        var stats = opTotals.TryGetValue(operation.Id, out var found) ? found : (0m, 0m, 0);
+        totalGoodQty += stats.Item1;
+        totalDefectQty += stats.Item2;
+        operationBreakdown.Add(new OperationThroughputDto(
+            operation.Id,
+            operation.Code,
+            operation.Name,
+            stats.Item1,
+            stats.Item2,
+            stats.Item3));
+    }
 
-    var palletStatuses = new PalletStatusSummary(
-        pallets.Count(pallet => pallet.Status == "in_production"),
-        pallets.Count(pallet => pallet.Status == "packed"),
-        pallets.Count(pallet => pallet.Status == "sold"),
-        pallets.Count(pallet => pallet.Status == "scrapped"));
-
-    var totalGoodQty = operationBreakdown.Sum(item => item.GoodQty);
-    var totalDefectQty = operationBreakdown.Sum(item => item.DefectQty);
     var totalQty = totalGoodQty + totalDefectQty;
     var overallQualityFactor = totalQty > 0m ? Math.Round(totalGoodQty / totalQty, 4) : 1m;
-    var totalEarnedHours = Math.Round(employeePerformance.Sum(item => item.Summary.EarnedHours), 2);
+
+    var earnedHoursSum = 0m;
+    var efficiencySum = 0m;
+    foreach (var item in employeePerformance)
+    {
+        earnedHoursSum += item.Summary.EarnedHours;
+        efficiencySum += item.Summary.ShiftEfficiency;
+    }
+
+    var totalEarnedHours = Math.Round(earnedHoursSum, 2);
     var overallEfficiency = employeePerformance.Count > 0
-        ? Math.Round(employeePerformance.Average(item => item.Summary.ShiftEfficiency), 4)
+        ? Math.Round(efficiencySum / employeePerformance.Count, 4)
         : 0m;
 
     return Results.Ok(new ShiftAnalyticsResponse(
@@ -327,27 +331,18 @@ app.MapGet("/api/payroll/shift", async (
         return Results.BadRequest(new { error = "baseHourlyRate не може бути від'ємним." });
     }
 
-    var activeShift = await repository.GetActiveShiftAsync(cancellationToken);
-    var employees = await repository.GetEmployeesAsync(cancellationToken);
-    var operations = await repository.GetOperationsAsync(cancellationToken);
-    var auxiliaryLogs = await repository.GetShiftAuxiliaryLogsAsync(activeShift.Id, cancellationToken: cancellationToken);
-    var snapshot = cache.GetBoardSnapshot();
-    var hoursWorked = EarnedHoursCalculator.CalculateElapsedShiftHours(
-        activeShift.StartedAt,
-        DateTimeOffset.UtcNow,
-        multiplierPolicy.StandardShiftHours);
-
+    var context = await LoadShiftContextAsync(repository, cache, multiplierPolicy, cancellationToken);
     var payrollRows = BuildEmployeePayrollRows(
-        employees,
-        operations,
-        snapshot,
-        auxiliaryLogs,
-        hoursWorked,
+        context.Employees,
+        context.OperationById,
+        context.Snapshot,
+        context.AuxiliaryLogs,
+        context.HoursWorked,
         multiplierPolicy,
         baseHourlyRate);
 
     return Results.Ok(new ShiftPayrollResponse(
-        activeShift,
+        context.ActiveShift,
         timeBoxPolicy.PolicyName,
         timeBoxPolicy.GetAllowedAutoMinutes(multiplierPolicy.StandardShiftHours),
         payrollRows));
@@ -1169,16 +1164,46 @@ static PublicEmployeeDto ToPublicEmployee(Employee employee)
         employee.SystemRole);
 }
 
+static async Task<ShiftExecutionContext> LoadShiftContextAsync(
+    IKpiRepository repository,
+    IShiftBoardCache cache,
+    KpiMultiplierPolicy multiplierPolicy,
+    CancellationToken cancellationToken)
+{
+    var activeShiftTask = repository.GetActiveShiftAsync(cancellationToken);
+    var employeesTask = repository.GetEmployeesAsync(cancellationToken);
+    var operationsTask = repository.GetOperationsAsync(cancellationToken);
+    await Task.WhenAll(activeShiftTask, employeesTask, operationsTask);
+
+    var activeShift = activeShiftTask.Result;
+    var employees = employeesTask.Result;
+    var operations = operationsTask.Result;
+    var auxiliaryLogs = await repository.GetShiftAuxiliaryLogsAsync(activeShift.Id, cancellationToken: cancellationToken);
+    var operationById = operations.ToDictionary(operation => operation.Id);
+    var snapshot = cache.GetBoardSnapshot();
+    var hoursWorked = EarnedHoursCalculator.CalculateElapsedShiftHours(
+        activeShift.StartedAt,
+        DateTimeOffset.UtcNow,
+        multiplierPolicy.StandardShiftHours);
+
+    return new ShiftExecutionContext(
+        activeShift,
+        employees,
+        operationById,
+        auxiliaryLogs,
+        snapshot,
+        hoursWorked);
+}
+
 static IReadOnlyList<EmployeePayrollRowDto> BuildEmployeePayrollRows(
     IReadOnlyList<Employee> employees,
-    IReadOnlyList<Operation> operations,
+    IReadOnlyDictionary<int, Operation> operationById,
     IReadOnlyDictionary<int, IReadOnlyDictionary<int, OperationStats>> snapshot,
     IReadOnlyList<AuxiliaryWorkLog> auxiliaryLogs,
     decimal hoursWorked,
     KpiMultiplierPolicy multiplierPolicy,
     decimal? baseHourlyRate)
 {
-    var operationById = operations.ToDictionary(operation => operation.Id);
     var logsByEmployee = auxiliaryLogs
         .GroupBy(log => log.EmployeeId)
         .ToDictionary(group => group.Key, group => (IReadOnlyList<AuxiliaryWorkLog>)group.ToList());
@@ -1229,6 +1254,14 @@ static IReadOnlyList<EmployeePayrollRowDto> BuildEmployeePayrollRows(
         .OrderBy(row => row.BadgeCode, StringComparer.OrdinalIgnoreCase)
         .ToList();
 }
+
+internal sealed record ShiftExecutionContext(
+    Shift ActiveShift,
+    IReadOnlyList<Employee> Employees,
+    IReadOnlyDictionary<int, Operation> OperationById,
+    IReadOnlyList<AuxiliaryWorkLog> AuxiliaryLogs,
+    IReadOnlyDictionary<int, IReadOnlyDictionary<int, OperationStats>> Snapshot,
+    decimal HoursWorked);
 
 public partial class Program
 {

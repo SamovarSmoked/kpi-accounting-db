@@ -53,6 +53,12 @@ public sealed record HourlyScanBucket(
     decimal DefectQty,
     int ScansCount);
 
+public sealed record PalletStatusSummary(
+    int InProduction,
+    int Packed,
+    int Sold,
+    int Scrapped);
+
 public sealed record WorkstationType(
     int Id,
     string Code,
