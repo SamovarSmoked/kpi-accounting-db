@@ -5,7 +5,7 @@ kind: moc
 status: active
 area: [governance]
 updated: 2026-12-24
-summary: "Головна точка входу context-vault v2: Progressive Disclosure, 34 атомарні ноди та ізольований граф гілок"
+summary: "Головна точка входу context-vault v2: Progressive Disclosure, 37 атомарних нод та ізольований граф гілок"
 tags:
   - kind/moc
   - status/active
@@ -14,22 +14,23 @@ tags:
 
 # `kpi-system` — Карта контексту (MOC)
 
-Open-source система обліку виробітку й КПІ в реальному часі (.NET 10 + PostgreSQL 16 + React 18 SPA) для виробництв, де робітники постійно змінюють тип робіт протягом зміни.
+Open-source облік виробітку й КПІ (.NET 10 + PostgreSQL 16 + React 18 SPA) для змінних типів робіт.
 
-## Як читати базу (Progressive Disclosure)
-1. На старті читай **тільки** `00_INDEX.md`, [[RULES]] та (у новому чаті) [[Current_Status_and_Roadmap]].
-2. Відкривай лише 1–2 релевантні атомарні нотатки, далі за потреби — 1 крок по посиланнях.
-3. Не читай `05_Git_Evolution/` без прямого запиту історії. Живі таблиці нотаток — у `Vault_Dashboard.base`.
+## Як читати (Progressive Disclosure)
+1. На старті читай `00_INDEX.md`, [[RULES]] та [[Current_Status_and_Roadmap]].
+2. Відкривай лише 1–2 атомарні нотатки, далі — 1 крок по посиланнях.
+3. Не читай `05_Git_Evolution/` без запиту історії. Таблиці — у `Vault_Dashboard.base`.
 
-## Правила та старт роботи
-- [[RULES|RULES.md]] — нуль коментарів, «що і чому», пріоритети `P0 / P1 / P2`, ROI-перевірка, гігієна чатів і валідатор.
-- [[Current_Status_and_Roadmap]] — єдина стартова точка нового чату, 7 островів і `P0/P1/P2`.
+## Правила та старт
+- [[RULES|RULES.md]] — нуль коментарів, «що і чому», `P0/P1/P2`, ROI, валідатор.
+- [[Current_Status_and_Roadmap]] — старт нового чату, 7 островів, `P0/P1/P2`.
 
 ## 01. Архітектура (`01_Architecture/`)
 - [[Tech_Stack]] — стек .NET 10, PostgreSQL 16, Dapper, SignalR, React SPA, TSPL2.
 - [[Backend_Modules_and_API]] — проєкти `KpiSystem.slnx`, Minimal API, RBAC і тести (`63` + `20`).
 - [[Frontend_SPA_and_Views]] — 4 маршрути (`/kiosk`, `/supervisor`, `/admin`, `/tv`) і хуки.
 - [[Scan_Event_Lifecycle]] — 6-кроковий потік QR-скану від кіоску до БД, RAM і SignalR.
+- [[Policy_Extension_Architecture]] — 5 інтерфейсів політик, пресети, `CustomPolicyRegistration` і webhooks.
 
 ## 02. Дані та зберігання (`02_Data_and_Storage/`)
 - [[Shift_Board_Cache]] — RAM-кеш зміни $O(1)$ під `ReaderWriterLockSlim`.
@@ -50,6 +51,7 @@ Open-source система обліку виробітку й КПІ в реал
 - [[OpenSource_and_Principles]] — open-source чистота без NDA.
 - [[Branch_Next_Hybrid_Tracking_Option_B]] — партії + серійники в єдиній `pallets`.
 - [[Branch_Next_Director_Analytics_and_Simulator]] — `/director` + `KpiSystem.Simulator`.
+- [[Branch_Feature_Expansion_Ideas]] — політики, сторно, табель, простої, rework і адаптивний SPA.
 - [[Branch_Future_Production_and_Integrations]] — HTTPS, `defect_return`, `station_id`, ERP Outbox.
 
 ## 06. Архітектурні рішення (`06_Decisions/`)
@@ -57,6 +59,7 @@ Open-source система обліку виробітку й КПІ в реал
 - [[ADR-002_Exclude_KpiWeight_From_Pay]] — чому `kpi_weight` не множить оплату.
 - [[ADR-003_Hybrid_OptionB_Unified_Pallets]] — чому розширення `pallets` замість дублювання.
 - [[ADR-004_Role_Split_And_Pin_RBAC]] — чому 4 маршрути й PIN RBAC замість OAuth.
+- [[ADR-005_TechSpecialist_Policy_Extensibility]] — чому політики й `FactoryProfile` замість UI-перемикачів.
 
 ## 05. Ізольований граф Git-еволюції
-Повна історія гілок і комітів зберігається окремо у `05_Git_Evolution/Git_Evolution_Hub.md` (навмисно без wikilink, щоб граф лишався ізольованим в Obsidian).
+Історія гілок лежить окремо у `05_Git_Evolution/Git_Evolution_Hub.md` (без wikilink для ізоляції графа).

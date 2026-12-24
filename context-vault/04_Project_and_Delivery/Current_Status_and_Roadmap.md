@@ -15,8 +15,8 @@ tags:
 
 # Поточний статус і Roadmap (старт нового чату)
 
-**Стан (2026-12-24):** `dev`, `main` і `dev-roles-and-kiosk-ux` синхронізовані локально (готові до `git push origin`). Завершено фундамент БД, жорсткі техмаршрути (`product_routes`), друк `TSPL2` `30×20 мм`, розділення ролей (`worker`/`supervisor`/`admin` + слот `director`), RBAC (`401`/`403`/`429`), ATM-кіоск `/kiosk`, SVG-аналітику зміни та оптимізації швидкодії.
-**Якість:** `63/63` unit-тестів, `20/20` `Testcontainers.PostgreSql`, `0` коментарів у коді й SQL, `validate-vault.ps1` контролює Obsidian-базу.
+**Стан (2026-12-24):** `dev`, `main` і `dev-roles-and-kiosk-ux` синхронізовані локально (готові до `git push origin`); у робочій гілці `project_feature_expansion_ideas` завершено Stage 1–4 розширення політик, цехових операцій, адаптивного SPA й посібника ([[Branch_Feature_Expansion_Ideas]]).
+**Якість:** `72/72` unit-тестів, `npm run build` OK (`Testcontainers.PostgreSql` потребує запущеного Docker для нового інтеграційного прогону), `0` коментарів у коді й SQL, `validate-vault.ps1` контролює Obsidian-базу.
 
 ## 7 вертикальних островів (`docs/kpi_divide_and_conquer_plan.html`)
 1. **Ядро БД, RAM-кеш і КПІ** — **готово (100%)**.
@@ -38,7 +38,10 @@ tags:
 - [[Known_Risks_and_Tech_Debt]]
 - [[Branch_Next_Hybrid_Tracking_Option_B]]
 - [[Branch_Next_Director_Analytics_and_Simulator]]
+- [[Branch_Feature_Expansion_Ideas]]
 - [[Branch_Future_Production_and_Integrations]]
+- [[Policy_Extension_Architecture]]
 - [[ADR-001_TimeBox_ShiftRatio_15pct]]
 - [[ADR-003_Hybrid_OptionB_Unified_Pallets]]
 - [[ADR-004_Role_Split_And_Pin_RBAC]]
+- [[ADR-005_TechSpecialist_Policy_Extensibility]]
