@@ -163,6 +163,7 @@ export function App() {
         auxiliaryTasks={auxiliaryTasks}
         auxiliaryLogs={auxiliaryLogs}
         employeeSummaries={employeeSummaries}
+        refreshKey={refreshKey}
         onRefresh={loadLiveState}
         onNavigate={navigate}
       />
@@ -228,6 +229,7 @@ export function App() {
             activeShift={board?.activeShift ?? null}
             pallets={pallets}
             products={products}
+            workstationTypes={workstationTypes}
             auxiliaryTasks={auxiliaryTasks}
             auxiliaryLogs={auxiliaryLogs}
             refreshKey={refreshKey}

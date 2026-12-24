@@ -8,6 +8,7 @@ import {
   Printer,
   RefreshCw,
   Route,
+  ShieldCheck,
   SlidersHorizontal,
   UserPlus,
   Users,
@@ -22,6 +23,7 @@ import { useTsplPrinter } from "../hooks/useTsplPrinter";
 import type {
   AppRoute,
   Employee,
+  FactoryProfile,
   Operation,
   Product,
   ProductRouteStep,
@@ -69,6 +71,7 @@ export function AdminView({
 }: AdminViewProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>("analytics");
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [factoryProfile, setFactoryProfile] = useState<FactoryProfile | null>(null);
   const [analytics, setAnalytics] = useState<ShiftAnalyticsResponse | null>(null);
   const [isLoadingAnalytics, setIsLoadingAnalytics] = useState(false);
   const [payroll, setPayroll] = useState<ShiftPayrollResponse | null>(null);
@@ -142,6 +145,15 @@ export function AdminView({
     }
   }, [isUnlocked, handleAuthError]);
 
+  const loadFactoryProfile = useCallback(async () => {
+    try {
+      const profile = await kpiApi.getFactoryProfile();
+      setFactoryProfile(profile);
+    } catch {
+      return;
+    }
+  }, []);
+
   const loadAnalytics = useCallback(async () => {
     if (!isUnlocked) {
       return;
@@ -176,7 +188,8 @@ export function AdminView({
       return;
     }
     void loadEmployees();
-  }, [isUnlocked, loadEmployees]);
+    void loadFactoryProfile();
+  }, [isUnlocked, loadEmployees, loadFactoryProfile]);
 
   useEffect(() => {
     if (!isUnlocked || activeTab !== "staff") {
@@ -1148,6 +1161,81 @@ export function AdminView({
 
       {activeTab === "system" && (
         <div className="space-y-6">
+          <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-5 w-5 text-violet-400" />
+                <h2 className="text-lg font-semibold text-white">Профіль виробництва та політики</h2>
+              </div>
+              <div className="flex items-center gap-2">
+                {factoryProfile && (
+                  <span className="rounded-lg border border-violet-500/40 bg-violet-500/10 px-3 py-1 font-mono text-xs font-semibold text-violet-200">
+                    {factoryProfile.presetName}
+                  </span>
+                )}
+                <span className="rounded-lg bg-slate-800 px-2.5 py-1 text-xs text-slate-300">
+                  Лише перегляд
+                </span>
+              </div>
+            </div>
+
+            {factoryProfile ? (
+              <div className="space-y-4">
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                  {[
+                    { label: "Оплата праці", value: factoryProfile.payPolicy },
+                    { label: "Робочий час зміни", value: factoryProfile.shiftTimePolicy },
+                    { label: "Облік браку", value: factoryProfile.defectPolicy },
+                    { label: "Рух палет", value: factoryProfile.palletFlowPolicy },
+                    { label: "Правила сканів", value: factoryProfile.scanRulePolicy }
+                  ].map((item) => (
+                    <div
+                      key={item.label}
+                      className="rounded-xl border border-slate-800 bg-slate-950/70 p-3"
+                    >
+                      <div className="text-[11px] uppercase tracking-wider text-slate-400">
+                        {item.label}
+                      </div>
+                      <div className="mt-1 truncate font-mono text-xs font-semibold text-white">
+                        {item.value}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { label: "Rework", enabled: factoryProfile.enableRework },
+                    { label: "Часткові скани", enabled: factoryProfile.allowPartialPalletScans },
+                    { label: "Причина браку", enabled: factoryProfile.requireDefectReason },
+                    { label: "Check-in/out", enabled: factoryProfile.enablePersonalCheckIn },
+                    { label: "Andon простій", enabled: factoryProfile.enableShopDowntime },
+                    { label: "Сторно", enabled: factoryProfile.enableScanReversal }
+                  ].map((cap) => (
+                    <span
+                      key={cap.label}
+                      className={`rounded-lg border px-3 py-1 text-xs font-medium ${
+                        cap.enabled
+                          ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                          : "border-slate-800 bg-slate-950 text-slate-500"
+                      }`}
+                    >
+                      {cap.label}: {cap.enabled ? "увімкнено" : "вимкнено"}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-slate-800 bg-slate-950/60 py-5 text-center text-sm text-slate-400">
+                Завантаження активного профілю...
+              </div>
+            )}
+
+            <p className="mt-4 rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-400">
+              Профіль та політики налаштовує технічний спеціаліст у appsettings.json або Policies/Custom/.
+            </p>
+          </section>
+
           <TsplPrinterControls
             labelSize={printer.labelSize}
             onChangeLabelSize={printer.setLabelSize}

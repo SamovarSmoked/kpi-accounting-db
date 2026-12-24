@@ -1,11 +1,14 @@
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
+  AlertOctagon,
   Check,
   Printer,
   QrCode,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
+  Wrench,
   X
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
@@ -19,18 +22,40 @@ import type {
   AuxiliaryTask,
   AuxiliaryWorkLog,
   Employee,
+  FactoryProfile,
   Pallet,
   Product,
+  RecentScanEvent,
+  ReworkQueueItem,
   Shift,
-  ShiftAnalyticsResponse
+  ShiftAnalyticsResponse,
+  ShopDowntimeLog,
+  WorkstationType
 } from "../types/kpi";
 import { buildEmployeeQrTarget, buildPalletQrTarget } from "../utils/qrTargets";
 import { tsplPrinterClient } from "../utils/tsplPrinter";
+
+const DOWNTIME_REASONS = [
+  { code: "NO_MATERIAL", label: "Немає матеріалу" },
+  { code: "EQUIPMENT_FAILURE", label: "Поломка обладнання" },
+  { code: "POWER_OUTAGE", label: "Зникнення живлення" },
+  { code: "CHANGEOVER", label: "Переналадка" }
+] as const;
+
+const DEFECT_REASON_LABELS: Record<string, string> = {
+  MATERIAL: "Матеріал",
+  EQUIPMENT: "Обладнання",
+  ASSEMBLY: "Збірка",
+  OTHER: "Інше"
+};
+
+const REVERSIBLE_EVENT_TYPES = new Set(["scan", "rescan", "partial_scan"]);
 
 interface SupervisorViewProps {
   activeShift: Shift | null;
   pallets: Pallet[];
   products: Product[];
+  workstationTypes: WorkstationType[];
   auxiliaryTasks: AuxiliaryTask[];
   auxiliaryLogs: AuxiliaryWorkLog[];
   refreshKey: number;
@@ -47,6 +72,7 @@ export function SupervisorView({
   activeShift,
   pallets,
   products,
+  workstationTypes,
   auxiliaryTasks,
   auxiliaryLogs,
   refreshKey,
@@ -56,9 +82,19 @@ export function SupervisorView({
   onRefresh
 }: SupervisorViewProps) {
   const [activeTab, setActiveTab] = useState<SupervisorTab>("shift");
+  const [factoryProfile, setFactoryProfile] = useState<FactoryProfile | null>(null);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [analytics, setAnalytics] = useState<ShiftAnalyticsResponse | null>(null);
   const [isLoadingAnalytics, setIsLoadingAnalytics] = useState(false);
+
+  const [downtimeLogs, setDowntimeLogs] = useState<ShopDowntimeLog[]>([]);
+  const [downtimeWsId, setDowntimeWsId] = useState("");
+  const [downtimeReasonCode, setDowntimeReasonCode] = useState<string>(DOWNTIME_REASONS[0].code);
+  const [downtimeReasonText, setDowntimeReasonText] = useState("");
+
+  const [reworkItems, setReworkItems] = useState<ReworkQueueItem[]>([]);
+  const [recentScans, setRecentScans] = useState<RecentScanEvent[]>([]);
+  const [reverseReasons, setReverseReasons] = useState<Record<number, string>>({});
 
   const [approverName, setApproverName] = useState("Майстер зміни");
   const [actionMessage, setActionMessage] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
@@ -83,6 +119,9 @@ export function SupervisorView({
         setRolePin("supervisor", null);
         setEmployees([]);
         setAnalytics(null);
+        setDowntimeLogs([]);
+        setReworkItems([]);
+        setRecentScans([]);
         onLocked();
         return true;
       }
@@ -125,6 +164,63 @@ export function SupervisorView({
     }
   }, [isUnlocked, handleAuthError]);
 
+  const loadFactoryProfile = useCallback(async () => {
+    try {
+      const data = await kpiApi.getFactoryProfile();
+      setFactoryProfile(data);
+    } catch {
+      return;
+    }
+  }, []);
+
+  const loadOperationalPanels = useCallback(
+    async (profile: FactoryProfile | null) => {
+      if (!isUnlocked || !profile) {
+        return;
+      }
+      const tasks: Array<Promise<void>> = [];
+      if (profile.enableShopDowntime) {
+        tasks.push(
+          kpiApi
+            .getShiftDowntimeLogs("supervisor")
+            .then(setDowntimeLogs)
+            .catch((error) => {
+              handleAuthError(error);
+            })
+        );
+      }
+      if (profile.enableRework) {
+        tasks.push(
+          kpiApi
+            .getReworkQueue("pending", "supervisor")
+            .then(setReworkItems)
+            .catch((error) => {
+              handleAuthError(error);
+            })
+        );
+      }
+      if (profile.enableScanReversal) {
+        tasks.push(
+          kpiApi
+            .getRecentScans(20, "supervisor")
+            .then(setRecentScans)
+            .catch((error) => {
+              handleAuthError(error);
+            })
+        );
+      }
+      await Promise.all(tasks);
+    },
+    [isUnlocked, handleAuthError]
+  );
+
+  useEffect(() => {
+    if (!isUnlocked) {
+      return;
+    }
+    void loadFactoryProfile();
+  }, [isUnlocked, loadFactoryProfile]);
+
   useEffect(() => {
     if (!isUnlocked) {
       return;
@@ -132,7 +228,10 @@ export function SupervisorView({
     if (activeTab === "shift" || activeTab === "pallets") {
       void loadEmployees();
     }
-  }, [isUnlocked, activeTab, refreshKey, loadEmployees]);
+    if (activeTab === "shift" && factoryProfile) {
+      void loadOperationalPanels(factoryProfile);
+    }
+  }, [isUnlocked, activeTab, refreshKey, factoryProfile, loadEmployees, loadOperationalPanels]);
 
   useEffect(() => {
     if (!isUnlocked || activeTab !== "analytics") {
@@ -194,6 +293,140 @@ export function SupervisorView({
         employee.badgeCode.toLowerCase().includes(query)
     );
   }, [employees, qrSearch]);
+
+  const activeDowntimes = useMemo(
+    () => downtimeLogs.filter((log) => log.status === "active" || !log.endedAt),
+    [downtimeLogs]
+  );
+
+  const workstationById = useMemo(() => {
+    const map = new Map<number, WorkstationType>();
+    for (const ws of workstationTypes) {
+      map.set(ws.id, ws);
+    }
+    return map;
+  }, [workstationTypes]);
+
+  const handleStartDowntime = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setIsBusy(true);
+    setActionMessage(null);
+    try {
+      await kpiApi.startDowntime(
+        {
+          workstationTypeId: downtimeWsId ? Number(downtimeWsId) : null,
+          reasonCode: downtimeReasonCode,
+          reasonText: downtimeReasonText.trim(),
+          startedBy: approverName.trim() || "Майстер зміни"
+        },
+        "supervisor"
+      );
+      setDowntimeReasonText("");
+      setActionMessage({ tone: "ok", text: "Системний простій запущено." });
+      await loadOperationalPanels(factoryProfile);
+      await onRefresh();
+    } catch (error) {
+      if (!handleAuthError(error)) {
+        const message = error instanceof ApiRequestError ? error.message : "Не вдалося запустити простій.";
+        setActionMessage({ tone: "err", text: message });
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleStopDowntime = async (downtimeId: number) => {
+    setIsBusy(true);
+    setActionMessage(null);
+    try {
+      await kpiApi.stopDowntime(downtimeId, approverName.trim() || "Майстер зміни", "supervisor");
+      setActionMessage({ tone: "ok", text: `Простій #${downtimeId} завершено.` });
+      await loadOperationalPanels(factoryProfile);
+      await onRefresh();
+    } catch (error) {
+      if (!handleAuthError(error)) {
+        const message = error instanceof ApiRequestError ? error.message : "Не вдалося завершити простій.";
+        setActionMessage({ tone: "err", text: message });
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleResolveRework = async (itemId: number, repaired: boolean) => {
+    setIsBusy(true);
+    setActionMessage(null);
+    try {
+      const result = await kpiApi.resolveReworkItem(
+        itemId,
+        repaired,
+        approverName.trim() || "Майстер зміни",
+        "supervisor"
+      );
+      if (!result.success) {
+        setActionMessage({
+          tone: "err",
+          text: result.errorMessage ?? "Не вдалося закрити запис ремонту."
+        });
+      } else {
+        setActionMessage({
+          tone: "ok",
+          text: repaired
+            ? `Запис ремонту #${itemId} повернено в роботу.`
+            : `Запис ремонту #${itemId} списано.`
+        });
+      }
+      await loadOperationalPanels(factoryProfile);
+      await onRefresh();
+    } catch (error) {
+      if (!handleAuthError(error)) {
+        const message = error instanceof ApiRequestError ? error.message : "Не вдалося опрацювати ремонт.";
+        setActionMessage({ tone: "err", text: message });
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
+  const handleReverseScan = async (scan: RecentScanEvent) => {
+    const reason = (reverseReasons[scan.id] ?? "").trim();
+    if (!reason) {
+      setActionMessage({ tone: "err", text: "Вкажіть причину сторнування скану." });
+      return;
+    }
+    setIsBusy(true);
+    setActionMessage(null);
+    try {
+      const result = await kpiApi.reverseScan(
+        scan.id,
+        reason,
+        approverName.trim() || "Майстер зміни",
+        "supervisor"
+      );
+      if (!result.success) {
+        setActionMessage({
+          tone: "err",
+          text: result.errorMessage ?? "Не вдалося сторнувати скан."
+        });
+      } else {
+        setReverseReasons((prev) => {
+          const next = { ...prev };
+          delete next[scan.id];
+          return next;
+        });
+        setActionMessage({ tone: "ok", text: `Скан #${scan.id} сторновано.` });
+      }
+      await loadOperationalPanels(factoryProfile);
+      await onRefresh();
+    } catch (error) {
+      if (!handleAuthError(error)) {
+        const message = error instanceof ApiRequestError ? error.message : "Не вдалося сторнувати скан.";
+        setActionMessage({ tone: "err", text: message });
+      }
+    } finally {
+      setIsBusy(false);
+    }
+  };
 
   const handleDecision = async (logId: number, approve: boolean) => {
     setIsBusy(true);
@@ -439,6 +672,282 @@ export function SupervisorView({
               </div>
             )}
           </section>
+
+          {factoryProfile?.enableShopDowntime && (
+            <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <AlertOctagon className="h-5 w-5 text-amber-400" />
+                  <h2 className="text-lg font-semibold text-white">
+                    Системний простій (Andon){activeDowntimes.length > 0 ? ` (${activeDowntimes.length})` : ""}
+                  </h2>
+                </div>
+                <span className="text-xs text-slate-400">
+                  Усього за зміну: {downtimeLogs.length}
+                </span>
+              </div>
+
+              {activeDowntimes.length > 0 && (
+                <div className="mb-4 space-y-2.5">
+                  {activeDowntimes.map((item) => {
+                    const ws = item.workstationTypeId ? workstationById.get(item.workstationTypeId) : null;
+                    const reasonLabel =
+                      DOWNTIME_REASONS.find((entry) => entry.code === item.reasonCode)?.label ??
+                      item.reasonCode;
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5"
+                      >
+                        <div>
+                          <div className="text-sm font-semibold text-amber-100">
+                            {ws ? `${ws.code} — ${ws.name}` : "Весь цех"} · {reasonLabel}
+                          </div>
+                          <div className="mt-0.5 text-xs text-amber-200/80">
+                            {item.reasonText || "Без опису"} · з{" "}
+                            {new Date(item.startedAt).toLocaleTimeString("uk-UA", {
+                              hour: "2-digit",
+                              minute: "2-digit"
+                            })}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleStopDowntime(item.id)}
+                          className="rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                        >
+                          Завершити
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <form onSubmit={(event) => void handleStartDowntime(event)} className="grid gap-2.5 sm:grid-cols-4">
+                <select
+                  value={downtimeWsId}
+                  onChange={(event) => setDowntimeWsId(event.target.value)}
+                  className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                >
+                  <option value="">Весь цех</option>
+                  {workstationTypes
+                    .filter((ws) => ws.isActive)
+                    .map((ws) => (
+                      <option key={ws.id} value={String(ws.id)}>
+                        {ws.code} — {ws.name}
+                      </option>
+                    ))}
+                </select>
+                <select
+                  value={downtimeReasonCode}
+                  onChange={(event) => setDowntimeReasonCode(event.target.value)}
+                  className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                >
+                  {DOWNTIME_REASONS.map((reason) => (
+                    <option key={reason.code} value={reason.code}>
+                      {reason.label}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  value={downtimeReasonText}
+                  onChange={(event) => setDowntimeReasonText(event.target.value)}
+                  placeholder="Короткий опис"
+                  className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+                <button
+                  type="submit"
+                  disabled={isBusy}
+                  className="rounded-xl bg-amber-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                >
+                  Почати простій
+                </button>
+              </form>
+            </section>
+          )}
+
+          {factoryProfile?.enableRework && (
+            <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
+              <div className="mb-4 flex items-center gap-2">
+                <Wrench className="h-5 w-5 text-sky-400" />
+                <h2 className="text-lg font-semibold text-white">
+                  Черга ремонту браку (Rework){reworkItems.length > 0 ? ` (${reworkItems.length})` : ""}
+                </h2>
+              </div>
+
+              {reworkItems.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-800 bg-slate-950/60 py-6 text-center text-sm text-slate-400">
+                  У черзі ремонту немає активних позицій.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="bg-slate-950/60 text-xs uppercase tracking-wider text-slate-400">
+                      <tr>
+                        <th className="px-3 py-2.5">Палета</th>
+                        <th className="px-3 py-2.5">Операція</th>
+                        <th className="px-3 py-2.5 text-right">К-сть</th>
+                        <th className="px-3 py-2.5">Причина</th>
+                        <th className="px-3 py-2.5 text-right">Дія</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800">
+                      {reworkItems.map((item) => (
+                        <tr key={item.id} className="hover:bg-slate-800/40">
+                          <td className="px-3 py-2.5 font-mono font-semibold text-white">
+                            {item.palletQrCode}
+                          </td>
+                          <td className="px-3 py-2.5 font-mono text-xs text-sky-300">
+                            {item.operationCode}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-amber-300">
+                            {item.qty}
+                          </td>
+                          <td className="px-3 py-2.5 text-xs text-slate-300">
+                            {item.defectReasonCode
+                              ? DEFECT_REASON_LABELS[item.defectReasonCode] ?? item.defectReasonCode
+                              : "—"}
+                          </td>
+                          <td className="px-3 py-2.5 text-right">
+                            <div className="flex justify-end gap-2">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleResolveRework(item.id, true)}
+                                className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                              >
+                                Відремонтовано
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleResolveRework(item.id, false)}
+                                className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
+                              >
+                                Списати
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+
+          {factoryProfile?.enableScanReversal && (
+            <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
+              <div className="mb-4 flex items-center gap-2">
+                <RotateCcw className="h-5 w-5 text-rose-400" />
+                <h2 className="text-lg font-semibold text-white">
+                  Сторно помилкового скану ({recentScans.length})
+                </h2>
+              </div>
+
+              {recentScans.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-800 bg-slate-950/60 py-6 text-center text-sm text-slate-400">
+                  Недавніх сканів за зміну ще немає.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs sm:text-sm">
+                    <thead className="bg-slate-950/60 text-xs uppercase tracking-wider text-slate-400">
+                      <tr>
+                        <th className="px-3 py-2.5">Час</th>
+                        <th className="px-3 py-2.5">Працівник</th>
+                        <th className="px-3 py-2.5">Операція / Палета</th>
+                        <th className="px-3 py-2.5 text-right">К-сть</th>
+                        <th className="px-3 py-2.5">Тип</th>
+                        <th className="px-3 py-2.5 text-right">Сторнування</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800">
+                      {recentScans.map((scan) => {
+                        const canReverse =
+                          !scan.isReversed &&
+                          REVERSIBLE_EVENT_TYPES.has(scan.eventType.toLowerCase());
+                        return (
+                          <tr key={scan.id} className="hover:bg-slate-800/40">
+                            <td className="px-3 py-2.5 font-mono text-xs text-slate-400">
+                              {new Date(scan.scannedAt).toLocaleTimeString("uk-UA", {
+                                hour: "2-digit",
+                                minute: "2-digit",
+                                second: "2-digit"
+                              })}
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <div className="font-medium text-white">{scan.employeeName}</div>
+                              <div className="font-mono text-[11px] text-slate-400">
+                                {scan.badgeCode}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <div className="font-mono text-xs text-sky-300">
+                                {scan.operationCode}
+                              </div>
+                              <div className="font-mono text-xs text-slate-300">
+                                {scan.palletQrCode}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5 text-right tabular-nums">
+                              <span className="text-emerald-300">{scan.goodQty}</span>
+                              {scan.defectQty > 0 && (
+                                <span className="ml-1 text-rose-300">/ {scan.defectQty}</span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5">
+                              {scan.isReversed ? (
+                                <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-400">
+                                  Сторновано
+                                </span>
+                              ) : (
+                                <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-200">
+                                  {scan.eventType}
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-right">
+                              {canReverse ? (
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <input
+                                    type="text"
+                                    value={reverseReasons[scan.id] ?? ""}
+                                    onChange={(event) =>
+                                      setReverseReasons((prev) => ({
+                                        ...prev,
+                                        [scan.id]: event.target.value
+                                      }))
+                                    }
+                                    placeholder="Причина"
+                                    className="w-32 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleReverseScan(scan)}
+                                    className="rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-xs font-semibold text-rose-200 hover:bg-rose-500/25 disabled:opacity-50"
+                                  >
+                                    Сторнувати
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className="text-xs text-slate-500">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
         </div>
       )}
 

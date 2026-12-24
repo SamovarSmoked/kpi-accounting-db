@@ -111,14 +111,21 @@ CREATE TABLE scan_events (
     operation_version INT            NOT NULL DEFAULT 1,
     good_qty          NUMERIC(12, 2) NOT NULL CHECK (good_qty >= 0),
     defect_qty   NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (defect_qty >= 0),
-    event_type   VARCHAR(32)    NOT NULL DEFAULT 'scan'
-                 CHECK (event_type IN ('scan', 'correction')),
-    scanned_at   TIMESTAMPTZ    NOT NULL DEFAULT NOW()
+    event_type        VARCHAR(32)    NOT NULL DEFAULT 'scan'
+                      CHECK (event_type IN ('scan', 'partial_scan', 'rescan', 'correction', 'reversal', 'rework_return')),
+    reversed_event_id BIGINT         REFERENCES scan_events(id),
+    reason_code       VARCHAR(64),
+    actor_name        TEXT,
+    scanned_at        TIMESTAMPTZ    NOT NULL DEFAULT NOW()
 );
 
 CREATE UNIQUE INDEX uq_scan_pallet_operation
     ON scan_events (pallet_id, operation_id)
     WHERE event_type = 'scan';
+
+CREATE UNIQUE INDEX uq_scan_events_single_reversal
+    ON scan_events (reversed_event_id)
+    WHERE event_type = 'reversal' AND reversed_event_id IS NOT NULL;
 
 CREATE INDEX idx_scan_events_shift_emp_op
     ON scan_events (shift_id, employee_id, operation_id);
@@ -148,7 +155,7 @@ DECLARE
     v_unit_cost        NUMERIC(12, 2);
     v_sale_price       NUMERIC(12, 2);
 BEGIN
-    IF NEW.event_type <> 'scan' THEN
+    IF NEW.event_type NOT IN ('scan', 'rescan') THEN
         RETURN NEW;
     END IF;
 
@@ -253,3 +260,46 @@ CREATE INDEX idx_auxiliary_work_logs_shift_emp
 CREATE UNIQUE INDEX uq_aux_logs_active_session
     ON auxiliary_work_logs (shift_id, employee_id)
     WHERE status = 'in_progress';
+
+CREATE TABLE employee_shift_attendance (
+    id             BIGSERIAL PRIMARY KEY,
+    shift_id       INT         NOT NULL REFERENCES shifts(id),
+    employee_id    INT         NOT NULL REFERENCES employees(id),
+    checked_in_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    checked_out_at TIMESTAMPTZ,
+    UNIQUE (shift_id, employee_id)
+);
+
+CREATE TABLE shop_downtime_logs (
+    id                  BIGSERIAL PRIMARY KEY,
+    shift_id            INT         NOT NULL REFERENCES shifts(id),
+    workstation_type_id INT         REFERENCES workstation_types(id),
+    reason_code         VARCHAR(64) NOT NULL,
+    reason_text         TEXT        NOT NULL,
+    started_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    ended_at            TIMESTAMPTZ,
+    started_by          TEXT        NOT NULL,
+    ended_by            TEXT,
+    status              VARCHAR(32) NOT NULL DEFAULT 'active'
+                        CHECK (status IN ('active', 'resolved'))
+);
+
+CREATE INDEX idx_shop_downtime_logs_shift_status
+    ON shop_downtime_logs (shift_id, status);
+
+CREATE TABLE rework_queue (
+    id                   BIGSERIAL PRIMARY KEY,
+    pallet_id            INT            NOT NULL REFERENCES pallets(id),
+    source_scan_event_id BIGINT         NOT NULL REFERENCES scan_events(id),
+    operation_id         INT            NOT NULL REFERENCES operations(id),
+    qty                  NUMERIC(12, 2) NOT NULL CHECK (qty > 0),
+    defect_reason_code   VARCHAR(64),
+    status               VARCHAR(32)    NOT NULL DEFAULT 'pending'
+                         CHECK (status IN ('pending', 'reworked', 'scrapped')),
+    resolved_by          TEXT,
+    created_at           TIMESTAMPTZ    NOT NULL DEFAULT NOW(),
+    resolved_at          TIMESTAMPTZ
+);
+
+CREATE INDEX idx_rework_queue_status_created
+    ON rework_queue (status, created_at);

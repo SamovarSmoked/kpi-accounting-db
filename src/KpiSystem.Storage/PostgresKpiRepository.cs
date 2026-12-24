@@ -1,6 +1,7 @@
 using System.Data;
 using Dapper;
 using KpiSystem.Domain;
+using KpiSystem.Domain.Policies;
 using Npgsql;
 
 namespace KpiSystem.Storage;
@@ -18,6 +19,21 @@ public sealed record AuxiliaryOperationResult(
     AuxiliaryWorkLog? Log,
     string? ErrorCode,
     string? ErrorMessage);
+
+public sealed record ReverseScanResult(
+    bool Success,
+    string? ErrorCode,
+    string? ErrorMessage,
+    long? ReversalEventId,
+    long? ReversedEventId,
+    int? ShiftId);
+
+public sealed record ReworkResolutionResult(
+    bool Success,
+    string? ErrorCode,
+    string? ErrorMessage,
+    ReworkQueueItem? Item,
+    long? ReturnScanEventId);
 
 public interface IKpiRepository
 {
@@ -45,6 +61,18 @@ public interface IKpiRepository
     Task<IReadOnlyList<ShiftBoardRow>> GetShiftAggregatesAsync(int shiftId, CancellationToken cancellationToken = default);
     Task<long> InsertScanEventAsync(int shiftId, int employeeId, int operationId, int palletId, decimal goodQty, decimal defectQty, DateTimeOffset scannedAt, int operationVersion = 1, CancellationToken cancellationToken = default);
     Task<AtomicScanResult> RecordPalletScanAtomicAsync(int shiftId, Employee employee, Operation operation, string palletQrCode, decimal defectQty, decimal? overrideGoodQty, DateTimeOffset scannedAt, CancellationToken cancellationToken = default);
+    Task<AtomicScanResult> RecordPalletScanAtomicAsync(int shiftId, Employee employee, Operation operation, string palletQrCode, decimal defectQty, decimal? overrideGoodQty, DateTimeOffset scannedAt, string? defectReasonCode, IPalletFlowPolicy? palletFlowPolicy, IDefectDispositionPolicy? defectDispositionPolicy, FactoryProfile? factoryProfile, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<RecentScanEventDto>> GetRecentShiftScansAsync(int shiftId, int limit = 50, CancellationToken cancellationToken = default);
+    Task<ReverseScanResult> ReverseScanEventAtomicAsync(long scanEventId, string reversedBy, string reasonCode, DateTimeOffset reversedAt, CancellationToken cancellationToken = default);
+    Task<EmployeeShiftAttendance> CheckInEmployeeAsync(int shiftId, int employeeId, DateTimeOffset checkedInAt, CancellationToken cancellationToken = default);
+    Task<EmployeeShiftAttendance?> CheckOutEmployeeAsync(int shiftId, int employeeId, DateTimeOffset checkedOutAt, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<EmployeeShiftAttendance>> GetShiftAttendanceAsync(int shiftId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<ShopDowntimeLog>> GetActiveDowntimeAsync(int shiftId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<ShopDowntimeLog>> GetShiftDowntimeLogsAsync(int shiftId, CancellationToken cancellationToken = default);
+    Task<ShopDowntimeLog> StartDowntimeAsync(int shiftId, int? workstationTypeId, string reasonCode, string reasonText, string startedBy, DateTimeOffset startedAt, CancellationToken cancellationToken = default);
+    Task<ShopDowntimeLog?> StopDowntimeAsync(long downtimeId, string endedBy, DateTimeOffset endedAt, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<ReworkQueueItem>> GetReworkQueueAsync(string? status = "pending", CancellationToken cancellationToken = default);
+    Task<ReworkResolutionResult> ResolveReworkItemAtomicAsync(long reworkId, bool repaired, string resolvedBy, DateTimeOffset resolvedAt, CancellationToken cancellationToken = default);
     Task<SaleEntry?> GetSaleByScanEventIdAsync(long scanEventId, CancellationToken cancellationToken = default);
     Task<SalesSummary> GetSalesSummaryAsync(int? shiftId = null, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<HourlyScanBucket>> GetShiftHourlyStatsAsync(int shiftId, CancellationToken cancellationToken = default);
@@ -842,13 +870,31 @@ public sealed class PostgresKpiRepository : IKpiRepository
             SELECT
                 employee_id AS EmployeeId,
                 operation_id AS OperationId,
-                COALESCE(SUM(good_qty), 0)::numeric AS GoodQty,
-                COALESCE(SUM(defect_qty), 0)::numeric AS DefectQty,
-                COUNT(*) FILTER (WHERE event_type = 'scan')::int AS PalletsCount,
-                MAX(scanned_at) AS LastScanAt
+                GREATEST(0, COALESCE(SUM(CASE
+                    WHEN event_type IN ('scan', 'rescan', 'partial_scan') THEN good_qty
+                    WHEN event_type = 'reversal' THEN -good_qty
+                    ELSE 0
+                END), 0))::numeric AS GoodQty,
+                GREATEST(0, COALESCE(SUM(CASE
+                    WHEN event_type IN ('scan', 'rescan', 'partial_scan') THEN defect_qty
+                    WHEN event_type = 'reversal' THEN -defect_qty
+                    ELSE 0
+                END), 0))::numeric AS DefectQty,
+                GREATEST(0, COALESCE(SUM(CASE
+                    WHEN event_type IN ('scan', 'rescan', 'partial_scan') THEN 1
+                    WHEN event_type = 'reversal' THEN -1
+                    ELSE 0
+                END), 0))::int AS PalletsCount,
+                MAX(scanned_at) FILTER (WHERE event_type IN ('scan', 'rescan', 'partial_scan')) AS LastScanAt
             FROM scan_events
             WHERE shift_id = @ShiftId
-            GROUP BY employee_id, operation_id;
+              AND event_type IN ('scan', 'rescan', 'partial_scan', 'reversal')
+            GROUP BY employee_id, operation_id
+            HAVING COALESCE(SUM(CASE
+                WHEN event_type IN ('scan', 'rescan', 'partial_scan') THEN 1
+                WHEN event_type = 'reversal' THEN -1
+                ELSE 0
+            END), 0) > 0;
             """;
 
         await using var connection = await OpenConnectionAsync(cancellationToken);
@@ -891,6 +937,29 @@ public sealed class PostgresKpiRepository : IKpiRepository
             cancellationToken: cancellationToken));
     }
 
+    public Task<AtomicScanResult> RecordPalletScanAtomicAsync(
+        int shiftId,
+        Employee employee,
+        Operation operation,
+        string palletQrCode,
+        decimal defectQty,
+        decimal? overrideGoodQty,
+        DateTimeOffset scannedAt,
+        CancellationToken cancellationToken = default) =>
+        RecordPalletScanAtomicAsync(
+            shiftId,
+            employee,
+            operation,
+            palletQrCode,
+            defectQty,
+            overrideGoodQty,
+            scannedAt,
+            defectReasonCode: null,
+            palletFlowPolicy: null,
+            defectDispositionPolicy: null,
+            factoryProfile: null,
+            cancellationToken: cancellationToken);
+
     public async Task<AtomicScanResult> RecordPalletScanAtomicAsync(
         int shiftId,
         Employee employee,
@@ -899,6 +968,10 @@ public sealed class PostgresKpiRepository : IKpiRepository
         decimal defectQty,
         decimal? overrideGoodQty,
         DateTimeOffset scannedAt,
+        string? defectReasonCode,
+        IPalletFlowPolicy? palletFlowPolicy,
+        IDefectDispositionPolicy? defectDispositionPolicy,
+        FactoryProfile? factoryProfile,
         CancellationToken cancellationToken = default)
     {
         await using var connection = await OpenConnectionAsync(cancellationToken);
@@ -963,22 +1036,29 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 null);
         }
 
-        const string duplicateSql = """
-            SELECT 1
-            FROM scan_events
-            WHERE pallet_id = @PalletId
-              AND operation_id = @OperationId
-              AND event_type = 'scan'
-            LIMIT 1;
+        const string activeCompletingScanSql = """
+            SELECT EXISTS (
+                SELECT 1
+                FROM scan_events s
+                WHERE s.pallet_id = @PalletId
+                  AND s.operation_id = @OperationId
+                  AND s.event_type IN ('scan', 'rescan')
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM scan_events r
+                      WHERE r.reversed_event_id = s.id
+                        AND r.event_type = 'reversal'
+                  )
+            );
             """;
 
-        var duplicateExists = await connection.ExecuteScalarAsync<int?>(new CommandDefinition(
-            duplicateSql,
+        var duplicateExists = await connection.ExecuteScalarAsync<bool>(new CommandDefinition(
+            activeCompletingScanSql,
             new { PalletId = pallet.Id, OperationId = operation.Id },
             transaction: transaction,
             cancellationToken: cancellationToken));
 
-        if (duplicateExists.HasValue)
+        if (duplicateExists)
         {
             return new AtomicScanResult(
                 false,
@@ -1105,35 +1185,105 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 null);
         }
 
+        var effectiveProfile = factoryProfile ?? FactoryPresets.StandardConveyor;
+        var effectiveDefectPolicy = defectDispositionPolicy ?? new ScrapOnlyDefectPolicy();
+        var effectiveFlowPolicy = palletFlowPolicy ?? new SingleScanPalletFlowPolicy();
         var availableQty = pallet.EffectiveAvailableQty;
-        if (defectQty < 0m || defectQty > availableQty)
+        var normalizedReasonCode = string.IsNullOrWhiteSpace(defectReasonCode) ? null : defectReasonCode.Trim();
+
+        var defectDisposition = effectiveDefectPolicy.Evaluate(
+            defectQty,
+            availableQty,
+            effectiveProfile.EnableRework,
+            effectiveProfile.RequireDefectReason,
+            normalizedReasonCode);
+
+        if (!defectDisposition.IsValid)
         {
+            var errorCode = MapQuantityErrorCode(defectDisposition.ErrorCode);
             return new AtomicScanResult(
                 false,
-                "INVALID_QTY",
-                $"Кількість браку ({defectQty}) перевищує доступний залишок палети ({availableQty}).",
+                errorCode,
+                defectDisposition.ErrorMessage,
                 0,
                 0m,
                 0m,
                 null);
         }
 
-        var goodQty = overrideGoodQty ?? (availableQty - defectQty);
-        if (goodQty < 0m || goodQty + defectQty > availableQty)
+        var flowDecision = effectiveFlowPolicy.Evaluate(
+            pallet,
+            availableQty,
+            defectQty,
+            overrideGoodQty,
+            effectiveProfile.AllowPartialPalletScans);
+
+        if (!flowDecision.IsValid)
         {
+            var errorCode = MapQuantityErrorCode(flowDecision.ErrorCode);
             return new AtomicScanResult(
                 false,
-                "INVALID_QTY",
-                $"Сума придатних ({goodQty}) та браку ({defectQty}) перевищує доступний залишок палети ({availableQty}).",
+                errorCode,
+                flowDecision.ErrorMessage,
                 0,
                 0m,
                 0m,
                 null);
+        }
+
+        string eventType;
+        if (!flowDecision.CompletesStage)
+        {
+            eventType = "partial_scan";
+        }
+        else
+        {
+            const string priorScanSql = """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM scan_events
+                    WHERE pallet_id = @PalletId
+                      AND operation_id = @OperationId
+                      AND event_type = 'scan'
+                );
+                """;
+
+            var hasPriorScan = await connection.ExecuteScalarAsync<bool>(new CommandDefinition(
+                priorScanSql,
+                new { PalletId = pallet.Id, OperationId = operation.Id },
+                transaction: transaction,
+                cancellationToken: cancellationToken));
+
+            eventType = hasPriorScan ? "rescan" : "scan";
         }
 
         const string insertSql = """
-            INSERT INTO scan_events (shift_id, employee_id, operation_id, pallet_id, operation_version, good_qty, defect_qty, event_type, scanned_at)
-            VALUES (@ShiftId, @EmployeeId, @OperationId, @PalletId, @OperationVersion, @GoodQty, @DefectQty, 'scan', @ScannedAt)
+            INSERT INTO scan_events (
+                shift_id,
+                employee_id,
+                operation_id,
+                pallet_id,
+                operation_version,
+                good_qty,
+                defect_qty,
+                event_type,
+                reason_code,
+                actor_name,
+                scanned_at
+            )
+            VALUES (
+                @ShiftId,
+                @EmployeeId,
+                @OperationId,
+                @PalletId,
+                @OperationVersion,
+                @GoodQty,
+                @DefectQty,
+                @EventType,
+                @ReasonCode,
+                @ActorName,
+                @ScannedAt
+            )
             RETURNING id;
             """;
 
@@ -1149,8 +1299,11 @@ public sealed class PostgresKpiRepository : IKpiRepository
                     OperationId = operation.Id,
                     PalletId = pallet.Id,
                     OperationVersion = operation.Version,
-                    GoodQty = goodQty,
+                    GoodQty = flowDecision.GoodQty,
                     DefectQty = defectQty,
+                    EventType = eventType,
+                    ReasonCode = normalizedReasonCode,
+                    ActorName = employee.BadgeCode,
                     ScannedAt = scannedAt.UtcDateTime
                 },
                 transaction: transaction,
@@ -1169,8 +1322,64 @@ public sealed class PostgresKpiRepository : IKpiRepository
                 null);
         }
 
+        if (!flowDecision.CompletesStage)
+        {
+            const string updatePartialPalletSql = """
+                UPDATE pallets
+                SET available_qty = GREATEST(0, available_qty - (@GoodQty + @DefectQty)),
+                    updated_at = NOW()
+                WHERE id = @PalletId;
+                """;
+
+            await connection.ExecuteAsync(new CommandDefinition(
+                updatePartialPalletSql,
+                new
+                {
+                    PalletId = pallet.Id,
+                    GoodQty = flowDecision.GoodQty,
+                    DefectQty = defectQty
+                },
+                transaction: transaction,
+                cancellationToken: cancellationToken));
+        }
+
+        if (defectDisposition.QueueForRework && defectDisposition.ReworkQty > 0m)
+        {
+            const string insertReworkSql = """
+                INSERT INTO rework_queue (
+                    pallet_id,
+                    source_scan_event_id,
+                    operation_id,
+                    qty,
+                    defect_reason_code,
+                    status
+                )
+                VALUES (
+                    @PalletId,
+                    @SourceScanEventId,
+                    @OperationId,
+                    @Qty,
+                    @DefectReasonCode,
+                    'pending'
+                );
+                """;
+
+            await connection.ExecuteAsync(new CommandDefinition(
+                insertReworkSql,
+                new
+                {
+                    PalletId = pallet.Id,
+                    SourceScanEventId = scanEventId,
+                    OperationId = operation.Id,
+                    Qty = defectDisposition.ReworkQty,
+                    DefectReasonCode = normalizedReasonCode
+                },
+                transaction: transaction,
+                cancellationToken: cancellationToken));
+        }
+
         SaleEntry? sale = null;
-        if (operation.IsFinalSale && goodQty > 0m)
+        if (flowDecision.CompletesStage && operation.IsFinalSale && flowDecision.GoodQty > 0m)
         {
             const string saleSql = """
                 SELECT
@@ -1198,7 +1407,776 @@ public sealed class PostgresKpiRepository : IKpiRepository
         }
 
         await transaction.CommitAsync(cancellationToken);
-        return new AtomicScanResult(true, null, null, scanEventId, goodQty, defectQty, sale);
+        return new AtomicScanResult(true, null, null, scanEventId, flowDecision.GoodQty, defectQty, sale);
+    }
+
+    public async Task<IReadOnlyList<RecentScanEventDto>> GetRecentShiftScansAsync(
+        int shiftId,
+        int limit = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var clampedLimit = Math.Clamp(limit, 1, 200);
+        const string sql = """
+            SELECT
+                s.id AS Id,
+                s.shift_id AS ShiftId,
+                s.employee_id AS EmployeeId,
+                e.badge_code AS BadgeCode,
+                e.full_name AS EmployeeName,
+                s.operation_id AS OperationId,
+                op.code AS OperationCode,
+                s.pallet_id AS PalletId,
+                p.qr_code AS PalletQrCode,
+                s.good_qty AS GoodQty,
+                s.defect_qty AS DefectQty,
+                s.event_type AS EventType,
+                s.reversed_event_id AS ReversedEventId,
+                s.reason_code AS ReasonCode,
+                s.scanned_at AS ScannedAt,
+                EXISTS (
+                    SELECT 1
+                    FROM scan_events r
+                    WHERE r.reversed_event_id = s.id
+                      AND r.event_type = 'reversal'
+                ) AS IsReversed
+            FROM scan_events s
+            JOIN employees e ON e.id = s.employee_id
+            JOIN operations op ON op.id = s.operation_id
+            JOIN pallets p ON p.id = s.pallet_id
+            WHERE s.shift_id = @ShiftId
+            ORDER BY s.scanned_at DESC, s.id DESC
+            LIMIT @Limit;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        var rows = await connection.QueryAsync<RecentScanEventDto>(new CommandDefinition(
+            sql,
+            new { ShiftId = shiftId, Limit = clampedLimit },
+            cancellationToken: cancellationToken));
+        return rows.AsList();
+    }
+
+    public async Task<ReverseScanResult> ReverseScanEventAtomicAsync(
+        long scanEventId,
+        string reversedBy,
+        string reasonCode,
+        DateTimeOffset reversedAt,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        const string lockTargetSql = """
+            SELECT
+                id AS Id,
+                shift_id AS ShiftId,
+                employee_id AS EmployeeId,
+                operation_id AS OperationId,
+                pallet_id AS PalletId,
+                operation_version AS OperationVersion,
+                good_qty AS GoodQty,
+                defect_qty AS DefectQty,
+                event_type AS EventType
+            FROM scan_events
+            WHERE id = @ScanEventId
+            FOR UPDATE;
+            """;
+
+        var target = await connection.QuerySingleOrDefaultAsync<ScanEventRow>(new CommandDefinition(
+            lockTargetSql,
+            new { ScanEventId = scanEventId },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        if (target is null)
+        {
+            return new ReverseScanResult(false, "NOT_FOUND", $"Подію сканування #{scanEventId} не знайдено.", null, null, null);
+        }
+
+        if (target.EventType is not ("scan" or "rescan" or "partial_scan"))
+        {
+            return new ReverseScanResult(false, "NOT_REVERSIBLE", $"Подію типу '{target.EventType}' не можна скасувати.", null, null, null);
+        }
+
+        const string lockPalletSql = """
+            SELECT
+                id AS Id,
+                qr_code AS QrCode,
+                product_id AS ProductId,
+                planned_qty AS PlannedQty,
+                status AS Status,
+                last_completed_order AS LastCompletedOrder,
+                available_qty AS AvailableQty
+            FROM pallets
+            WHERE id = @PalletId
+            FOR UPDATE;
+            """;
+
+        var pallet = await connection.QuerySingleAsync<Pallet>(new CommandDefinition(
+            lockPalletSql,
+            new { target.PalletId },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        if (string.Equals(pallet.Status, "sold", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ReverseScanResult(false, "SALE_IMMUTABLE", $"Палета {pallet.QrCode} вже продана. Скасування заборонено.", null, null, null);
+        }
+
+        const string alreadyReversedSql = """
+            SELECT EXISTS (
+                SELECT 1
+                FROM scan_events
+                WHERE reversed_event_id = @ScanEventId
+                  AND event_type = 'reversal'
+            );
+            """;
+
+        var alreadyReversed = await connection.ExecuteScalarAsync<bool>(new CommandDefinition(
+            alreadyReversedSql,
+            new { ScanEventId = scanEventId },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        if (alreadyReversed)
+        {
+            return new ReverseScanResult(false, "ALREADY_REVERSED", $"Подію сканування #{scanEventId} вже скасовано.", null, null, null);
+        }
+
+        const string insertReversalSql = """
+            INSERT INTO scan_events (
+                shift_id,
+                employee_id,
+                operation_id,
+                pallet_id,
+                operation_version,
+                good_qty,
+                defect_qty,
+                event_type,
+                reversed_event_id,
+                reason_code,
+                actor_name,
+                scanned_at
+            )
+            VALUES (
+                @ShiftId,
+                @EmployeeId,
+                @OperationId,
+                @PalletId,
+                @OperationVersion,
+                @GoodQty,
+                @DefectQty,
+                'reversal',
+                @ReversedEventId,
+                @ReasonCode,
+                @ActorName,
+                @ScannedAt
+            )
+            RETURNING id;
+            """;
+
+        long reversalId;
+        try
+        {
+            reversalId = await connection.ExecuteScalarAsync<long>(new CommandDefinition(
+                insertReversalSql,
+                new
+                {
+                    target.ShiftId,
+                    target.EmployeeId,
+                    target.OperationId,
+                    target.PalletId,
+                    target.OperationVersion,
+                    target.GoodQty,
+                    target.DefectQty,
+                    ReversedEventId = target.Id,
+                    ReasonCode = reasonCode.Trim(),
+                    ActorName = reversedBy.Trim(),
+                    ScannedAt = reversedAt.UtcDateTime
+                },
+                transaction: transaction,
+                cancellationToken: cancellationToken));
+        }
+        catch (PostgresException postgresException) when (postgresException.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return new ReverseScanResult(false, "ALREADY_REVERSED", $"Подію сканування #{scanEventId} вже скасовано.", null, null, null);
+        }
+
+        const string cancelPendingReworkSql = """
+            UPDATE rework_queue
+            SET status = 'scrapped',
+                resolved_by = @ActorName,
+                resolved_at = @ReversedAt
+            WHERE source_scan_event_id = @ScanEventId
+              AND status = 'pending';
+            """;
+
+        await connection.ExecuteAsync(new CommandDefinition(
+            cancelPendingReworkSql,
+            new
+            {
+                ScanEventId = target.Id,
+                ActorName = reversedBy.Trim(),
+                ReversedAt = reversedAt.UtcDateTime
+            },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        const string remainingEventsSql = """
+            SELECT
+                se.id AS Id,
+                se.event_type AS EventType,
+                se.good_qty AS GoodQty,
+                se.defect_qty AS DefectQty,
+                COALESCE(pr.step_order, op.sequence_order) AS StepOrder,
+                op.is_packing AS IsPacking,
+                op.is_final_sale AS IsFinalSale
+            FROM scan_events se
+            JOIN operations op ON op.id = se.operation_id
+            LEFT JOIN product_routes pr
+                ON pr.product_id = @ProductId
+               AND pr.operation_id = se.operation_id
+            WHERE se.pallet_id = @PalletId
+              AND se.event_type IN ('scan', 'rescan', 'partial_scan', 'rework_return')
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM scan_events r
+                  WHERE r.reversed_event_id = se.id
+                    AND r.event_type = 'reversal'
+              )
+            ORDER BY COALESCE(pr.step_order, op.sequence_order) ASC, se.id ASC;
+            """;
+
+        var remainingEvents = (await connection.QueryAsync<PalletHistoryEventRow>(new CommandDefinition(
+            remainingEventsSql,
+            new { PalletId = pallet.Id, pallet.ProductId },
+            transaction: transaction,
+            cancellationToken: cancellationToken))).AsList();
+
+        var lastCompleting = remainingEvents
+            .Where(item => item.EventType is "scan" or "rescan")
+            .LastOrDefault();
+
+        int newLastCompletedOrder;
+        string newStatus;
+        decimal newAvailableQty;
+
+        if (lastCompleting is null)
+        {
+            newLastCompletedOrder = 0;
+            newStatus = "in_production";
+            var unreversedPartialSum = remainingEvents
+                .Where(item => item.EventType == "partial_scan")
+                .Sum(item => item.GoodQty + item.DefectQty);
+            var reworkReturnSum = remainingEvents
+                .Where(item => item.EventType == "rework_return")
+                .Sum(item => item.GoodQty);
+            newAvailableQty = Math.Max(0m, pallet.PlannedQty - unreversedPartialSum + reworkReturnSum);
+        }
+        else
+        {
+            newLastCompletedOrder = lastCompleting.StepOrder;
+            newStatus = lastCompleting.GoodQty == 0m
+                ? "scrapped"
+                : lastCompleting.IsPacking
+                    ? "packed"
+                    : "in_production";
+            var partialAfterSum = remainingEvents
+                .Where(item => item.EventType == "partial_scan" && item.Id > lastCompleting.Id)
+                .Sum(item => item.GoodQty + item.DefectQty);
+            var reworkAfterSum = remainingEvents
+                .Where(item => item.EventType == "rework_return" && item.Id > lastCompleting.Id)
+                .Sum(item => item.GoodQty);
+            newAvailableQty = Math.Max(0m, lastCompleting.GoodQty - partialAfterSum + reworkAfterSum);
+        }
+
+        const string updatePalletSql = """
+            UPDATE pallets
+            SET last_completed_order = @LastCompletedOrder,
+                available_qty = @AvailableQty,
+                status = @Status,
+                updated_at = NOW()
+            WHERE id = @PalletId;
+            """;
+
+        await connection.ExecuteAsync(new CommandDefinition(
+            updatePalletSql,
+            new
+            {
+                PalletId = pallet.Id,
+                LastCompletedOrder = newLastCompletedOrder,
+                AvailableQty = newAvailableQty,
+                Status = newStatus
+            },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        await transaction.CommitAsync(cancellationToken);
+        return new ReverseScanResult(true, null, null, reversalId, target.Id, target.ShiftId);
+    }
+
+    public async Task<EmployeeShiftAttendance> CheckInEmployeeAsync(
+        int shiftId,
+        int employeeId,
+        DateTimeOffset checkedInAt,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            INSERT INTO employee_shift_attendance (shift_id, employee_id, checked_in_at, checked_out_at)
+            VALUES (@ShiftId, @EmployeeId, @CheckedInAt, NULL)
+            ON CONFLICT (shift_id, employee_id)
+            DO UPDATE SET checked_out_at = NULL
+            RETURNING
+                id AS Id,
+                shift_id AS ShiftId,
+                employee_id AS EmployeeId,
+                checked_in_at AS CheckedInAt,
+                checked_out_at AS CheckedOutAt;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleAsync<EmployeeShiftAttendance>(new CommandDefinition(
+            sql,
+            new
+            {
+                ShiftId = shiftId,
+                EmployeeId = employeeId,
+                CheckedInAt = checkedInAt.UtcDateTime
+            },
+            cancellationToken: cancellationToken));
+    }
+
+    public async Task<EmployeeShiftAttendance?> CheckOutEmployeeAsync(
+        int shiftId,
+        int employeeId,
+        DateTimeOffset checkedOutAt,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            UPDATE employee_shift_attendance
+            SET checked_out_at = @CheckedOutAt
+            WHERE shift_id = @ShiftId
+              AND employee_id = @EmployeeId
+            RETURNING
+                id AS Id,
+                shift_id AS ShiftId,
+                employee_id AS EmployeeId,
+                checked_in_at AS CheckedInAt,
+                checked_out_at AS CheckedOutAt;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleOrDefaultAsync<EmployeeShiftAttendance>(new CommandDefinition(
+            sql,
+            new
+            {
+                ShiftId = shiftId,
+                EmployeeId = employeeId,
+                CheckedOutAt = checkedOutAt.UtcDateTime
+            },
+            cancellationToken: cancellationToken));
+    }
+
+    public async Task<IReadOnlyList<EmployeeShiftAttendance>> GetShiftAttendanceAsync(
+        int shiftId,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT
+                id AS Id,
+                shift_id AS ShiftId,
+                employee_id AS EmployeeId,
+                checked_in_at AS CheckedInAt,
+                checked_out_at AS CheckedOutAt
+            FROM employee_shift_attendance
+            WHERE shift_id = @ShiftId
+            ORDER BY checked_in_at, id;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        var rows = await connection.QueryAsync<EmployeeShiftAttendance>(new CommandDefinition(
+            sql,
+            new { ShiftId = shiftId },
+            cancellationToken: cancellationToken));
+        return rows.AsList();
+    }
+
+    public async Task<IReadOnlyList<ShopDowntimeLog>> GetActiveDowntimeAsync(
+        int shiftId,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT
+                id AS Id,
+                shift_id AS ShiftId,
+                workstation_type_id AS WorkstationTypeId,
+                reason_code AS ReasonCode,
+                reason_text AS ReasonText,
+                started_at AS StartedAt,
+                ended_at AS EndedAt,
+                started_by AS StartedBy,
+                ended_by AS EndedBy,
+                status AS Status
+            FROM shop_downtime_logs
+            WHERE shift_id = @ShiftId
+              AND status = 'active'
+            ORDER BY started_at DESC, id DESC;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        var rows = await connection.QueryAsync<ShopDowntimeLog>(new CommandDefinition(
+            sql,
+            new { ShiftId = shiftId },
+            cancellationToken: cancellationToken));
+        return rows.AsList();
+    }
+
+    public async Task<IReadOnlyList<ShopDowntimeLog>> GetShiftDowntimeLogsAsync(
+        int shiftId,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            SELECT
+                id AS Id,
+                shift_id AS ShiftId,
+                workstation_type_id AS WorkstationTypeId,
+                reason_code AS ReasonCode,
+                reason_text AS ReasonText,
+                started_at AS StartedAt,
+                ended_at AS EndedAt,
+                started_by AS StartedBy,
+                ended_by AS EndedBy,
+                status AS Status
+            FROM shop_downtime_logs
+            WHERE shift_id = @ShiftId
+            ORDER BY started_at DESC, id DESC;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        var rows = await connection.QueryAsync<ShopDowntimeLog>(new CommandDefinition(
+            sql,
+            new { ShiftId = shiftId },
+            cancellationToken: cancellationToken));
+        return rows.AsList();
+    }
+
+    public async Task<ShopDowntimeLog> StartDowntimeAsync(
+        int shiftId,
+        int? workstationTypeId,
+        string reasonCode,
+        string reasonText,
+        string startedBy,
+        DateTimeOffset startedAt,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            INSERT INTO shop_downtime_logs (
+                shift_id,
+                workstation_type_id,
+                reason_code,
+                reason_text,
+                started_at,
+                started_by,
+                status
+            )
+            VALUES (
+                @ShiftId,
+                @WorkstationTypeId,
+                @ReasonCode,
+                @ReasonText,
+                @StartedAt,
+                @StartedBy,
+                'active'
+            )
+            RETURNING
+                id AS Id,
+                shift_id AS ShiftId,
+                workstation_type_id AS WorkstationTypeId,
+                reason_code AS ReasonCode,
+                reason_text AS ReasonText,
+                started_at AS StartedAt,
+                ended_at AS EndedAt,
+                started_by AS StartedBy,
+                ended_by AS EndedBy,
+                status AS Status;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleAsync<ShopDowntimeLog>(new CommandDefinition(
+            sql,
+            new
+            {
+                ShiftId = shiftId,
+                WorkstationTypeId = workstationTypeId,
+                ReasonCode = reasonCode.Trim(),
+                ReasonText = reasonText.Trim(),
+                StartedAt = startedAt.UtcDateTime,
+                StartedBy = startedBy.Trim()
+            },
+            cancellationToken: cancellationToken));
+    }
+
+    public async Task<ShopDowntimeLog?> StopDowntimeAsync(
+        long downtimeId,
+        string endedBy,
+        DateTimeOffset endedAt,
+        CancellationToken cancellationToken = default)
+    {
+        const string sql = """
+            UPDATE shop_downtime_logs
+            SET ended_at = @EndedAt,
+                ended_by = @EndedBy,
+                status = 'resolved'
+            WHERE id = @DowntimeId
+              AND status = 'active'
+            RETURNING
+                id AS Id,
+                shift_id AS ShiftId,
+                workstation_type_id AS WorkstationTypeId,
+                reason_code AS ReasonCode,
+                reason_text AS ReasonText,
+                started_at AS StartedAt,
+                ended_at AS EndedAt,
+                started_by AS StartedBy,
+                ended_by AS EndedBy,
+                status AS Status;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        return await connection.QuerySingleOrDefaultAsync<ShopDowntimeLog>(new CommandDefinition(
+            sql,
+            new
+            {
+                DowntimeId = downtimeId,
+                EndedAt = endedAt.UtcDateTime,
+                EndedBy = endedBy.Trim()
+            },
+            cancellationToken: cancellationToken));
+    }
+
+    public async Task<IReadOnlyList<ReworkQueueItem>> GetReworkQueueAsync(
+        string? status = "pending",
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedStatus = string.IsNullOrWhiteSpace(status) ? null : status.Trim().ToLowerInvariant();
+        const string sql = """
+            SELECT
+                rq.id AS Id,
+                rq.pallet_id AS PalletId,
+                p.qr_code AS PalletQrCode,
+                rq.source_scan_event_id AS SourceScanEventId,
+                rq.operation_id AS OperationId,
+                op.code AS OperationCode,
+                rq.qty AS Qty,
+                rq.defect_reason_code AS DefectReasonCode,
+                rq.status AS Status,
+                rq.resolved_by AS ResolvedBy,
+                rq.created_at AS CreatedAt,
+                rq.resolved_at AS ResolvedAt
+            FROM rework_queue rq
+            JOIN pallets p ON p.id = rq.pallet_id
+            JOIN operations op ON op.id = rq.operation_id
+            WHERE (@Status IS NULL OR rq.status = @Status)
+            ORDER BY rq.created_at ASC, rq.id ASC;
+            """;
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        var rows = await connection.QueryAsync<ReworkQueueItem>(new CommandDefinition(
+            sql,
+            new { Status = normalizedStatus },
+            cancellationToken: cancellationToken));
+        return rows.AsList();
+    }
+
+    public async Task<ReworkResolutionResult> ResolveReworkItemAtomicAsync(
+        long reworkId,
+        bool repaired,
+        string resolvedBy,
+        DateTimeOffset resolvedAt,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        const string lockReworkSql = """
+            SELECT
+                rq.id AS Id,
+                rq.pallet_id AS PalletId,
+                p.qr_code AS PalletQrCode,
+                rq.source_scan_event_id AS SourceScanEventId,
+                rq.operation_id AS OperationId,
+                op.code AS OperationCode,
+                op.version AS OperationVersion,
+                se.employee_id AS SourceEmployeeId,
+                rq.qty AS Qty,
+                rq.defect_reason_code AS DefectReasonCode,
+                rq.status AS Status
+            FROM rework_queue rq
+            JOIN pallets p ON p.id = rq.pallet_id
+            JOIN operations op ON op.id = rq.operation_id
+            JOIN scan_events se ON se.id = rq.source_scan_event_id
+            WHERE rq.id = @ReworkId
+            FOR UPDATE OF rq;
+            """;
+
+        var item = await connection.QuerySingleOrDefaultAsync<LockedReworkRow>(new CommandDefinition(
+            lockReworkSql,
+            new { ReworkId = reworkId },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        if (item is null)
+        {
+            return new ReworkResolutionResult(false, "NOT_FOUND", $"Запис доробки #{reworkId} не знайдено.", null, null);
+        }
+
+        if (!string.Equals(item.Status, "pending", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ReworkResolutionResult(false, "ALREADY_RESOLVED", $"Запис доробки #{reworkId} вже оброблено.", null, null);
+        }
+
+        long? returnScanEventId = null;
+        string targetStatus;
+
+        if (repaired)
+        {
+            const string lockPalletSql = """
+                SELECT status
+                FROM pallets
+                WHERE id = @PalletId
+                FOR UPDATE;
+                """;
+
+            var palletStatus = await connection.ExecuteScalarAsync<string>(new CommandDefinition(
+                lockPalletSql,
+                new { item.PalletId },
+                transaction: transaction,
+                cancellationToken: cancellationToken));
+
+            if (string.Equals(palletStatus, "sold", StringComparison.OrdinalIgnoreCase))
+            {
+                return new ReworkResolutionResult(false, "SALE_IMMUTABLE", $"Палета {item.PalletQrCode} вже продана. Повернення з доробки заборонено.", null, null);
+            }
+
+            const string activeShiftSql = """
+                SELECT id
+                FROM shifts
+                WHERE is_active = TRUE
+                ORDER BY shift_order
+                LIMIT 1;
+                """;
+
+            var activeShiftId = await connection.ExecuteScalarAsync<int?>(new CommandDefinition(
+                activeShiftSql,
+                transaction: transaction,
+                cancellationToken: cancellationToken))
+                ?? throw new InvalidOperationException("No active shift found in database.");
+
+            const string insertReturnSql = """
+                INSERT INTO scan_events (
+                    shift_id,
+                    employee_id,
+                    operation_id,
+                    pallet_id,
+                    operation_version,
+                    good_qty,
+                    defect_qty,
+                    event_type,
+                    reason_code,
+                    actor_name,
+                    scanned_at
+                )
+                VALUES (
+                    @ShiftId,
+                    @EmployeeId,
+                    @OperationId,
+                    @PalletId,
+                    @OperationVersion,
+                    @GoodQty,
+                    0,
+                    'rework_return',
+                    'REWORK_RETURN',
+                    @ActorName,
+                    @ScannedAt
+                )
+                RETURNING id;
+                """;
+
+            returnScanEventId = await connection.ExecuteScalarAsync<long>(new CommandDefinition(
+                insertReturnSql,
+                new
+                {
+                    ShiftId = activeShiftId,
+                    EmployeeId = item.SourceEmployeeId,
+                    item.OperationId,
+                    item.PalletId,
+                    item.OperationVersion,
+                    GoodQty = item.Qty,
+                    ActorName = resolvedBy.Trim(),
+                    ScannedAt = resolvedAt.UtcDateTime
+                },
+                transaction: transaction,
+                cancellationToken: cancellationToken));
+
+            const string updatePalletSql = """
+                UPDATE pallets
+                SET available_qty = available_qty + @Qty,
+                    status = CASE WHEN status = 'scrapped' THEN 'in_production' ELSE status END,
+                    updated_at = NOW()
+                WHERE id = @PalletId;
+                """;
+
+            await connection.ExecuteAsync(new CommandDefinition(
+                updatePalletSql,
+                new { item.PalletId, item.Qty },
+                transaction: transaction,
+                cancellationToken: cancellationToken));
+
+            targetStatus = "reworked";
+        }
+        else
+        {
+            targetStatus = "scrapped";
+        }
+
+        const string updateReworkSql = """
+            UPDATE rework_queue
+            SET status = @Status,
+                resolved_by = @ResolvedBy,
+                resolved_at = @ResolvedAt
+            WHERE id = @ReworkId
+            RETURNING
+                id AS Id,
+                pallet_id AS PalletId,
+                @PalletQrCode AS PalletQrCode,
+                source_scan_event_id AS SourceScanEventId,
+                operation_id AS OperationId,
+                @OperationCode AS OperationCode,
+                qty AS Qty,
+                defect_reason_code AS DefectReasonCode,
+                status AS Status,
+                resolved_by AS ResolvedBy,
+                created_at AS CreatedAt,
+                resolved_at AS ResolvedAt;
+            """;
+
+        var updatedItem = await connection.QuerySingleAsync<ReworkQueueItem>(new CommandDefinition(
+            updateReworkSql,
+            new
+            {
+                ReworkId = reworkId,
+                Status = targetStatus,
+                ResolvedBy = resolvedBy.Trim(),
+                ResolvedAt = resolvedAt.UtcDateTime,
+                item.PalletQrCode,
+                item.OperationCode
+            },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
+        await transaction.CommitAsync(cancellationToken);
+        return new ReworkResolutionResult(true, null, null, updatedItem, returnScanEventId);
     }
 
     public async Task<SaleEntry?> GetSaleByScanEventIdAsync(long scanEventId, CancellationToken cancellationToken = default)
@@ -1746,13 +2724,32 @@ public sealed class PostgresKpiRepository : IKpiRepository
     {
         const string sql = """
             SELECT
-                date_trunc('hour', scanned_at) AS HourStart,
-                COALESCE(SUM(good_qty), 0) AS GoodQty,
-                COALESCE(SUM(defect_qty), 0) AS DefectQty,
-                COUNT(*) FILTER (WHERE event_type = 'scan')::int AS ScansCount
-            FROM scan_events
-            WHERE shift_id = @ShiftId
-            GROUP BY date_trunc('hour', scanned_at)
+                date_trunc('hour', COALESCE(orig.scanned_at, se.scanned_at)) AS HourStart,
+                GREATEST(0, COALESCE(SUM(CASE
+                    WHEN se.event_type IN ('scan', 'rescan', 'partial_scan') THEN se.good_qty
+                    WHEN se.event_type = 'reversal' THEN -se.good_qty
+                    ELSE 0
+                END), 0))::numeric AS GoodQty,
+                GREATEST(0, COALESCE(SUM(CASE
+                    WHEN se.event_type IN ('scan', 'rescan', 'partial_scan') THEN se.defect_qty
+                    WHEN se.event_type = 'reversal' THEN -se.defect_qty
+                    ELSE 0
+                END), 0))::numeric AS DefectQty,
+                GREATEST(0, COALESCE(SUM(CASE
+                    WHEN se.event_type IN ('scan', 'rescan', 'partial_scan') THEN 1
+                    WHEN se.event_type = 'reversal' THEN -1
+                    ELSE 0
+                END), 0))::int AS ScansCount
+            FROM scan_events se
+            LEFT JOIN scan_events orig ON orig.id = se.reversed_event_id
+            WHERE se.shift_id = @ShiftId
+              AND se.event_type IN ('scan', 'rescan', 'partial_scan', 'reversal')
+            GROUP BY date_trunc('hour', COALESCE(orig.scanned_at, se.scanned_at))
+            HAVING COALESCE(SUM(CASE
+                WHEN se.event_type IN ('scan', 'rescan', 'partial_scan') THEN 1
+                WHEN se.event_type = 'reversal' THEN -1
+                ELSE 0
+            END), 0) > 0
             ORDER BY HourStart;
             """;
 
@@ -1763,6 +2760,44 @@ public sealed class PostgresKpiRepository : IKpiRepository
             cancellationToken: cancellationToken));
         return rows.AsList();
     }
+
+    private static string? MapQuantityErrorCode(string? policyErrorCode) =>
+        policyErrorCode is "INVALID_DEFECT_QTY" or "DEFECT_QTY_EXCEEDS_AVAILABLE" or "INVALID_GOOD_QTY" or "QTY_EXCEEDS_AVAILABLE"
+            ? "INVALID_QTY"
+            : policyErrorCode;
+
+    private sealed record ScanEventRow(
+        long Id,
+        int ShiftId,
+        int EmployeeId,
+        int OperationId,
+        int PalletId,
+        int OperationVersion,
+        decimal GoodQty,
+        decimal DefectQty,
+        string EventType);
+
+    private sealed record PalletHistoryEventRow(
+        long Id,
+        string EventType,
+        decimal GoodQty,
+        decimal DefectQty,
+        int StepOrder,
+        bool IsPacking,
+        bool IsFinalSale);
+
+    private sealed record LockedReworkRow(
+        long Id,
+        int PalletId,
+        string PalletQrCode,
+        long SourceScanEventId,
+        int OperationId,
+        string OperationCode,
+        int OperationVersion,
+        int SourceEmployeeId,
+        decimal Qty,
+        string? DefectReasonCode,
+        string Status);
 
     private async Task<NpgsqlConnection> OpenConnectionAsync(CancellationToken cancellationToken)
     {

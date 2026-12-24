@@ -1,3 +1,5 @@
+using KpiSystem.Domain.Policies;
+
 namespace KpiSystem.Domain;
 
 public sealed record KpiMultiplierPolicy(
@@ -131,7 +133,24 @@ public static class EarnedHoursCalculator
         decimal shiftElapsedHours,
         IEnumerable<OperationWorkEntry> operationEntries,
         IEnumerable<AuxiliaryWorkLog> auxiliaryLogs,
-        KpiMultiplierPolicy? policy = null)
+        KpiMultiplierPolicy? policy = null) =>
+        CalculateShiftSummary(
+            employeeId,
+            shiftElapsedHours,
+            operationEntries,
+            auxiliaryLogs,
+            policy,
+            payPolicy: null,
+            systemicDowntimeHours: 0m);
+
+    public static ShiftKpiSummary CalculateShiftSummary(
+        int employeeId,
+        decimal shiftElapsedHours,
+        IEnumerable<OperationWorkEntry> operationEntries,
+        IEnumerable<AuxiliaryWorkLog> auxiliaryLogs,
+        KpiMultiplierPolicy? policy,
+        IKpiPayPolicy? payPolicy,
+        decimal systemicDowntimeHours = 0m)
     {
         ArgumentNullException.ThrowIfNull(operationEntries);
         ArgumentNullException.ThrowIfNull(auxiliaryLogs);
@@ -139,6 +158,11 @@ public static class EarnedHoursCalculator
         if (shiftElapsedHours <= 0m)
         {
             throw new ArgumentOutOfRangeException(nameof(shiftElapsedHours));
+        }
+
+        if (systemicDowntimeHours < 0m)
+        {
+            throw new ArgumentOutOfRangeException(nameof(systemicDowntimeHours));
         }
 
         var effectivePolicy = policy ?? new KpiMultiplierPolicy();
@@ -179,7 +203,7 @@ public static class EarnedHoursCalculator
         }
 
         var roundedShiftHours = Math.Round(shiftElapsedHours, 4);
-        var rawApprovedAuxHours = Math.Round(approvedAuxMinutes / 60m, 4);
+        var rawApprovedAuxHours = Math.Round(approvedAuxMinutes / 60m, 4) + Math.Round(systemicDowntimeHours, 4);
         var approvedAuxHours = Math.Min(roundedShiftHours, rawApprovedAuxHours);
         var pendingAuxHours = Math.Round(pendingAuxMinutes / 60m, 4);
         var productionHours = Math.Max(0m, Math.Round(roundedShiftHours - approvedAuxHours, 4));
@@ -192,7 +216,9 @@ public static class EarnedHoursCalculator
         var kpiMultiplier = productionHours == 0m
             ? effectivePolicy.BaseMultiplier
             : totalQty > 0m
-                ? effectivePolicy.CalculateMultiplier(shiftEfficiency, qualityFactor)
+                ? payPolicy is not null
+                    ? payPolicy.CalculateMultiplier(shiftEfficiency, qualityFactor)
+                    : effectivePolicy.CalculateMultiplier(shiftEfficiency, qualityFactor)
                 : effectivePolicy.MinMultiplier;
 
         return new ShiftKpiSummary(
@@ -223,4 +249,9 @@ public static class EarnedHoursCalculator
         var productionPay = summary.ProductionHours * baseHourlyRate * summary.KpiMultiplier;
         return Math.Round(auxiliaryPay + productionPay, 2);
     }
+
+    public static decimal CalculateShiftPay(ShiftKpiSummary summary, decimal baseHourlyRate, IKpiPayPolicy? payPolicy) =>
+        payPolicy is not null
+            ? payPolicy.CalculateShiftPay(summary, baseHourlyRate)
+            : CalculateShiftPay(summary, baseHourlyRate);
 }
