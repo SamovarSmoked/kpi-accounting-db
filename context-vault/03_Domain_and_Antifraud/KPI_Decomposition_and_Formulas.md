@@ -1,21 +1,29 @@
 ---
 id: kpi-decomposition-and-formulas
-type: domain
-tags: [domain, kpi, kpi-system]
-summary: "Гібридна модель Earned Hours + Time-Box (15%), захист від фармінгу та фактичні інваріанти EarnedHoursCalculator"
+title: "Декомпозиція КПІ та формули"
+kind: domain
+status: active
+area: [kpi, backend]
 updated: 2026-12-24
+summary: "Гібридна модель EarnedHours + Time-Box 15% та захисні інваріанти EarnedHoursCalculator"
+aliases: [EarnedHours, TimeBox]
+tags:
+  - kind/domain
+  - status/active
+  - area/kpi
+  - area/backend
 ---
 
 # Декомпозиція КПІ та зарплатна модель
 
-## Обраний підхід: Гібрид (Earned Hours + Погодинний коефіцієнт + Time-Box)
-- **Контур А (нормовані виробничі операції):** скани переводяться в нормо-години:
+## Обраний підхід: Гібрид (Earned Hours + Time-Box 15%)
+- **Контур А (нормовані операції):** скани переводяться в нормо-години:
   $$\text{EarnedHours} = \sum \frac{\text{GoodQty}_i}{\text{NormPerHour}_i}$$
-  **Важливе рішення:** `kpi_weight` навмисно **не** впливає на `KpiMultiplier` і зарплату, щоб робітники не «фармили» вигідніші задачі — складність роботи калібрується через чесний `norm_per_hour` або тарифний розряд.
+  `kpi_weight` навмисно виключено з `KpiMultiplier` і зарплати ([[ADR-002_Exclude_KpiWeight_From_Pay]]).
 - **Контур Б (`auxiliary_tasks` — допоміжні роботи):**
   - *Мікро-задачі* з фіксованим бюджетом хвилин (1 натиск на кіоску, захищено `PaceLimiter`).
   - *Погодинні сесії (Start/Stop)* за базовою ставкою `1.0x`.
-  - **Time-Box `15%` від зміни:** при перевищенні ліміту сесія отримує статус `pending_approval` для підтвердження майстром (`supervisor`).
+  - **Time-Box `15%` зміни** ([[ADR-001_TimeBox_ShiftRatio_15pct]]): при перевищенні ліміту сесія йде в `pending_approval` для майстра (`supervisor`).
 
 ## Захисні інваріанти в `EarnedHoursCalculator`
 - Тривалість зміни обмежується `CalculateElapsedShiftHours` у діапазоні `[1, standardShiftHours]`, щоб «забута» зміна не обнуляла КПІ.
@@ -27,11 +35,13 @@ updated: 2026-12-24
   - $\text{Pay} = (\text{ApprovedAuxiliaryHours} \times \text{BaseRate}) + (\text{ProductionHours} \times \text{BaseRate} \times \text{KpiMultiplier}(\text{ShiftEfficiency}, \text{QualityFactor}))$
 
 ## Версіонування
-- Правила операцій зберігаються в `operations.rules_json` разом із `operations.version`, а `scan_events` фіксує `operation_version`, щоб минулі зміни не перераховувались ([[Technical_Nuances_and_Bugs]]).
+- Правила зберігаються в `operations.rules_json` разом із `operations.version`, а `scan_events` фіксує `operation_version`, щоб минулі зміни не перераховувались ([[Engineering_Invariants]]).
 
 ## Зв'язки
 - [[00_INDEX]]
 - [[Tech_Stack]]
-- [[Postgres_Schema]]
+- [[Postgres_Tables_and_Model]]
 - [[Antifraud_Controls]]
-- [[Technical_Nuances_and_Bugs]]
+- [[Engineering_Invariants]]
+- [[ADR-001_TimeBox_ShiftRatio_15pct]]
+- [[ADR-002_Exclude_KpiWeight_From_Pay]]
