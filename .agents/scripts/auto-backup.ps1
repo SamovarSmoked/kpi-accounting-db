@@ -1,4 +1,4 @@
-﻿param(
+param(
     [switch]$Force
 )
 
@@ -10,8 +10,8 @@ $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $localStateRoot = Join-Path $HOME 'Backups\kpi-system'
 $driveCandidates = @(
     'G:\My Drive\kpi-system-backups',
-    'G:\Мій диск\kpi-system-backups',
-    'G:\Мой диск\kpi-system-backups'
+    'G:\??? ????\kpi-system-backups',
+    'G:\??? ????\kpi-system-backups'
 )
 $backupRoot = $localStateRoot
 foreach ($candidate in $driveCandidates) {
@@ -23,6 +23,7 @@ foreach ($candidate in $driveCandidates) {
 }
 $counterPath = Join-Path $localStateRoot '.request-counter'
 $backupInterval = 5
+$maxRetainedArchives = 5
 $excludedDirectoryNames = @('bin', 'obj', 'TestResults', '.vs', '.idea', 'node_modules', 'dist', '.vite')
 
 try {
@@ -100,9 +101,13 @@ try {
 
                 if ((Test-Path $targetArchivePath) -and ((Get-Item $targetArchivePath).Length -gt 0)) {
                     Get-ChildItem -Path $backupRoot -Filter 'kpi-system_*.zip' -File |
+                        Sort-Object -Property LastWriteTimeUtc -Descending |
+                        Select-Object -Skip $maxRetainedArchives |
                         Where-Object { $_.FullName -ne $targetArchivePath } |
                         Remove-Item -Force
                     Get-ChildItem -Path $localStateRoot -Filter 'kpi-system_*.zip' -File |
+                        Sort-Object -Property LastWriteTimeUtc -Descending |
+                        Select-Object -Skip $maxRetainedArchives |
                         Where-Object { $_.FullName -ne $localArchivePath } |
                         Remove-Item -Force
                     Set-Content -Path $counterPath -Value '0' -NoNewline

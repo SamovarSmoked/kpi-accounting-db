@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KPI System — План «Розділяй і володарюй»</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-4 sm:p-6">
+  <div class="mx-auto max-w-6xl space-y-5 min-w-0">
+    <header class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-4">
+      <div class="flex flex-wrap items-start justify-between gap-4">
+        <div class="space-y-1 min-w-0">
+          <div class="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--content)] px-3 py-1 text-xs font-medium text-[var(--muted-foreground)]">
+            <span class="h-2 w-2 rounded-full bg-[var(--success)]"></span>
+            Гілка: dev-roles-and-kiosk-ux
+          </div>
+          <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-[var(--foreground)]">
+            План проєкту `kpi-system` — «Розділяй і володарюй»
+          </h1>
+          <p class="text-sm text-[var(--muted-foreground)]">
+            7 ізольованих вертикальних островів: кожен має власні контракти БД/API/UI, межу тестування та незалежний ROI.
+          </p>
+        </div>
+        <div class="text-left sm:text-right shrink-0">
+          <div class="text-xs text-[var(--muted-foreground)]">Загальний прогрес макро-етапів</div>
+          <div class="text-2xl font-bold tabular-nums text-[var(--foreground)]">3 / 7 <span class="text-sm font-medium text-[var(--muted-foreground)]">(43%)</span></div>
+          <div class="mt-2 h-2 w-44 max-w-full overflow-hidden rounded-full bg-[var(--content)] border border-[var(--card-border)]">
+            <div class="h-full rounded-full bg-[var(--success)]" style="width: 43%"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div class="rounded-xl border border-[var(--card-border)] bg-[var(--content)] p-3">
+          <div class="text-xs text-[var(--muted-foreground)]">Готові острови</div>
+          <div class="mt-1 text-lg font-bold tabular-nums text-[var(--success)]">2 готові + 1 (95%)</div>
+        </div>
+        <div class="rounded-xl border border-[var(--card-border)] bg-[var(--content)] p-3">
+          <div class="text-xs text-[var(--muted-foreground)]">Заплановані острови</div>
+          <div class="mt-1 text-lg font-bold tabular-nums text-[var(--chart-2)]">4 (P1 → P3)</div>
+        </div>
+        <div class="rounded-xl border border-[var(--card-border)] bg-[var(--content)] p-3">
+          <div class="text-xs text-[var(--muted-foreground)]">Автоматичні тести</div>
+          <div class="mt-1 text-lg font-bold tabular-nums text-[var(--foreground)]">63 Unit · 20 PG</div>
+        </div>
+        <div class="rounded-xl border border-[var(--card-border)] bg-[var(--content)] p-3">
+          <div class="text-xs text-[var(--muted-foreground)]">Головний фокус зараз</div>
+          <div class="mt-1 text-sm font-semibold text-[var(--warning)]">P0: UX-прогін + merge у dev</div>
+        </div>
+      </div>
+    </header>
+
+    <nav class="flex items-center gap-2 overflow-x-auto pb-1 whitespace-nowrap">
+      <button type="button" data-filter="all" class="filter-btn rounded-xl border border-[var(--border)] bg-[var(--primary)] px-3.5 py-2 text-xs font-semibold text-[var(--primary-foreground)] transition">
+        Усі острови (7)
+      </button>
+      <button type="button" data-filter="done" class="filter-btn rounded-xl border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-medium text-[var(--foreground)] transition hover:bg-[var(--content)]">
+        Готово / Стабілізація (3)
+      </button>
+      <button type="button" data-filter="next" class="filter-btn rounded-xl border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-medium text-[var(--foreground)] transition hover:bg-[var(--content)]">
+        Наступні фічі (2)
+      </button>
+      <button type="button" data-filter="future" class="filter-btn rounded-xl border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-medium text-[var(--foreground)] transition hover:bg-[var(--content)]">
+        Антифрод і Продакшн (2)
+      </button>
+      <button type="button" id="toggle-matrix-btn" class="ml-auto rounded-xl border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold text-[var(--accent)] transition hover:bg-[var(--content)]">
+        Матриця пріоритетів (P0–P2)
+      </button>
+    </nav>
+
+    <section id="priority-matrix" class="hidden rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--card-border)] pb-3">
+        <div>
+          <h2 class="text-base font-bold text-[var(--foreground)]">Матриця пріоритетів прямо зараз (P0 → P2)</h2>
+          <p class="text-xs text-[var(--muted-foreground)]">Оцінка доцільності: фіча vs тестування / дебагінг / фіксація бази</p>
+        </div>
+      </div>
+
+      <div class="grid gap-3 md:grid-cols-3">
+        <div class="rounded-xl border border-[var(--warning)] bg-[var(--content)] p-4 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="rounded-md bg-[var(--warning)] px-2 py-0.5 text-xs font-bold text-[var(--background)]">P0 · ЗАРАЗ</span>
+            <span class="text-xs font-medium text-[var(--muted-foreground)]">Стабілізація Острова 3</span>
+          </div>
+          <h3 class="text-sm font-bold text-[var(--foreground)]">1. Живий тест /kiosk + 2. Merge у dev</h3>
+          <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+            Підняти `KpiSystem.Api` після рестарту, перевірити реальний скан телефону (`UKR→ENG`), таймер 30 с, брак `- / +` та ролі. Далі запушити гілку, перевірити CI і злити в `dev`.
+          </p>
+          <div class="text-xs text-[var(--foreground)]"><strong>Чому зараз:</strong> найдешевше прибрати UX-тертя до змін схеми БД під партії.</div>
+        </div>
+
+        <div class="rounded-xl border border-[var(--chart-2)] bg-[var(--content)] p-4 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="rounded-md bg-[var(--chart-2)] px-2 py-0.5 text-xs font-bold text-[var(--background)]">P1 · НАСТУПНЕ</span>
+            <span class="text-xs font-medium text-[var(--muted-foreground)]">Розвилка розвитку</span>
+          </div>
+          <h3 class="text-sm font-bold text-[var(--foreground)]">Острів 4 (Варіант Б) vs Острів 5 (Симулятор)</h3>
+          <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+            <strong>Варіант Б</strong> дає найвищий бізнес-ROI (`production_batches` + `unit_kind`). <strong>`KpiSystem.Simulator`</strong> дає найвищий інженерний ROI для перевірки КПІ та антифроду на 8-год зміні.
+          </p>
+          <div class="text-xs text-[var(--foreground)]"><strong>Ризик:</strong> без симулятора масовий рух партій перевіряється лише точковими тестами.</div>
+        </div>
+
+        <div class="rounded-xl border border-[var(--border)] bg-[var(--content)] p-4 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="rounded-md bg-[var(--secondary)] px-2 py-0.5 text-xs font-bold text-[var(--secondary-foreground)]">P2 · ФОН</span>
+            <span class="text-xs font-medium text-[var(--muted-foreground)]">Точкові перевірки</span>
+          </div>
+          <h3 class="text-sm font-bold text-[var(--foreground)]">Стрес-тести API та підготовка до proxy</h3>
+          <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">
+            Додати інтеграційні тести на конкурентний `/api/analytics/shift`, санітизацію TSPL-рядків та роботу `PinAuthRateLimiter` із `X-Forwarded-For` за Caddy/Nginx.
+          </p>
+          <div class="text-xs text-[var(--foreground)]"><strong>Коли брати:</strong> перед Островом 7 (продакшн-деплой).</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="text-base font-bold text-[var(--foreground)]">Архітектурний граф залежностей (клікни острів для деталей)</h2>
+          <p class="text-xs text-[var(--muted-foreground)]">Підсвічує прямі залежності «від чого залежить» та «що розблоковує»</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-3 text-xs text-[var(--muted-foreground)]">
+          <span class="inline-flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full bg-[var(--success)]"></span>Готово</span>
+          <span class="inline-flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full bg-[var(--warning)]"></span>Фіналізація (95%)</span>
+          <span class="inline-flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full bg-[var(--chart-2)]"></span>Наступний етап</span>
+          <span class="inline-flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full bg-[var(--chart-5)]"></span>Майбутнє</span>
+        </div>
+      </div>
+
+      <div class="overflow-x-auto pb-2">
+        <svg id="dep-graph" viewBox="0 0 920 270" class="w-full min-w-[680px] h-auto" role="img" aria-label="Карта залежностей островів kpi-system"></svg>
+      </div>
+    </section>
+
+    <div class="grid gap-5 lg:grid-cols-12 min-w-0">
+      <section class="lg:col-span-7 space-y-3 min-w-0">
+        <div class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)] px-1">
+          Вертикальні острови системи (хвилі 1 → 4)
+        </div>
+        <div id="island-grid" class="grid gap-3 sm:grid-cols-2"></div>
+      </section>
+
+      <aside class="lg:col-span-5 min-w-0">
+        <div id="inspector" class="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-4 lg:sticky lg:top-4"></div>
+      </aside>
+    </div>
+  </div>
+
+  <script>
+    const ISLANDS = [
+      {
+        id: "core",
+        num: 1,
+        wave: 1,
+        category: "done",
+        statusLabel: "Готово · 100%",
+        statusToken: "--success",
+        priority: "База",
+        branch: "main / dev",
+        title: "Ядро БД, RAM-кеш і КПІ",
+        summary: "Фундамент системи: транзакційний PostgreSQL 16, append-only журнал, O(1) кеш зміни та справедлива математика EarnedHours.",
+        scope: "Точний облік нормо-годин (decimal/NUMERIC), захист від дублів (23505), Time-Box 15% на допоміжні роботи без фармінгу через kpi_weight.",
+        contracts: {
+          db: ["products, shifts, employees, operations", "scan_events (append-only), sales_ledger", "auxiliary_task_catalog, auxiliary_work_logs"],
+          api: ["GET /api/health, GET /api/board", "POST /api/scans, /api/auxiliary/*", "GET /api/payroll/shift"],
+          ui: ["Базовий живий потік через SignalR KpiBoardHub"]
+        },
+        tests: ["EarnedHoursCalculatorTests", "ShiftBoardCacheTests", "PostgresKpiIntegrationTests", "Phase1KpiIntegrationTests"],
+        roi: "Критично високий",
+        effort: "Завершено",
+        deps: [],
+        unlocks: ["routes", "roles"],
+        x: 20, y: 100
+      },
+      {
+        id: "routes",
+        num: 2,
+        wave: 2,
+        category: "done",
+        statusLabel: "Готово · 100%",
+        statusToken: "--success",
+        priority: "База",
+        branch: "dev (21bf9ba)",
+        title: "Залізні маршрути і периферія цеху",
+        summary: "Жорстка послідовність етапів під кожен виріб, типи робочих місць, QR-токени працівників та друк TSPL2 30×20 мм.",
+        scope: "Блокування пропуску етапів (ROUTE_VIOLATION), баланс available_qty без «воскресіння» браку, авто-scrapped та фізичний Bluetooth-друк.",
+        contracts: {
+          db: ["workstation_types, product_routes", "pallets.available_qty, last_completed_order", "employees.qr_token (KPIW:...)"],
+          api: ["GET/POST /api/workstation-types", "GET /api/products/routes, PUT /api/products/{id}/route", "POST /api/printers/tspl/print"],
+          ui: ["Конструктор маршрутів, QrLabelModal, пресет 30×20 мм"]
+        },
+        tests: ["ProductRouteValidatorTests", "WorkerQrTokenGeneratorTests", "BluetoothMacParserTests", "Живий тест: принтер + телефон"],
+        roi: "Високий",
+        effort: "Завершено",
+        deps: ["core"],
+        unlocks: ["roles", "hybrid", "antifraud"],
+        x: 215, y: 30
+      },
+      {
+        id: "roles",
+        num: 3,
+        wave: 2,
+        category: "done",
+        statusLabel: "95% · Стабілізація P0",
+        statusToken: "--warning",
+        priority: "P0",
+        branch: "dev-roles-and-kiosk-ux",
+        title: "Ролі, RBAC, ATM-кіоск і ККД-аналітика",
+        summary: "Розділення прав (worker/supervisor/admin + резерв director), спрощений /kiosk для цеху, SVG-графіки зміни та перформанс-оптимізації.",
+        scope: "Ізоляція PIN-прав (401/403), захист від перебору (429), глобальне зчитування сканера з UKR→ENG, паралельні запити Task.WhenAll і хук useTsplPrinter.",
+        contracts: {
+          db: ["employees.system_role (18 seeded rows)", "GetShiftHourlyStatsAsync (::int)", "GetPalletStatusSummaryAsync (FILTER)"],
+          api: ["POST /api/auth/verify, PATCH /api/employees/{id}/role", "GET /api/analytics/shift (Task.WhenAll)"],
+          ui: ["/kiosk, /supervisor, /admin, /tv", "ShiftAnalyticsPanel (SVG), RolePinGate"]
+        },
+        tests: ["PinAuthRateLimiterTests (63/63 Unit)", "ApiIntegrationTests (20/20 PG)", "QA у браузері на localhost:5000", "Залишилось: живий UX-прогін + merge у dev"],
+        roi: "Високий",
+        effort: "Фінішна пряма (~1 год)",
+        deps: ["core", "routes"],
+        unlocks: ["hybrid", "simulator", "antifraud"],
+        x: 215, y: 170
+      },
+      {
+        id: "hybrid",
+        num: 4,
+        wave: 3,
+        category: "next",
+        statusLabel: "Заплановано · P1",
+        statusToken: "--chart-2",
+        priority: "P1",
+        branch: "dev-hybrid-batches",
+        title: "Гібридний облік партій і серійників («Варіант Б»)",
+        summary: "Єдина швидка модель: виробничі замовлення (production_batches) + опціональні поштучні серійники для електроніки й гарантії.",
+        scope: "Розширює таблицю pallets замість дублювання маршрутів, scan_events і RAM-кешу: batch_container для масовки та serialized_unit з агрегацією в палету.",
+        contracts: {
+          db: ["production_batches (замовлення, план, дедлайн)", "products.tracking_mode", "pallets.unit_kind, batch_id, parent_pallet_id"],
+          api: ["POST/GET /api/batches", "POST /api/pallets/aggregate", "Пакетна генерація QR під партію"],
+          ui: ["Вибір режиму в /admin, запуск партій у /supervisor", "Режим «вкласти N серійників у коробку» в /kiosk"]
+        },
+        tests: ["Route & trigger тести для unit_kind='unit'", "Агрегація без подвійного підрахунку KPI", "Настільний тест із 10 етикетками"],
+        roi: "Дуже високий (бізнес)",
+        effort: "Середній (2–3 сесії)",
+        deps: ["routes", "roles"],
+        unlocks: ["simulator", "prod"],
+        x: 470, y: 30
+      },
+      {
+        id: "simulator",
+        num: 5,
+        wave: 3,
+        category: "next",
+        statusLabel: "Заплановано · P1/P2",
+        statusToken: "--chart-2",
+        priority: "P1",
+        branch: "dev-simulator-and-director",
+        title: "Цифровий двійник і Кабінет Директора",
+        summary: "Прискорений симулятор 8-годинної зміни з архетипами робітників + окремий read-only екран /director із мультизмінними трендами.",
+        scope: "Перевіряє математику КПІ, перекоси та антифрод на 20–30 віртуальних працівниках (новачок, профі, універсал, фродер) без реального цеху.",
+        contracts: {
+          db: ["Історичні агрегати змін + hour_slot", "Director read-only доступ"],
+          api: ["KPI_DIRECTOR_PIN + /api/analytics/trends", "KpiSystem.Simulator через реальний REST API"],
+          ui: ["/director (мультизмінний ККД, план-факт партій, ФОП)"]
+        },
+        tests: ["Chaos-прогін 8h зміни у 60×", "Детектор аномалій (батчинг / сплески браку)", "Перевірка 0 обходів інваріантів"],
+        roi: "Дуже високий (якість)",
+        effort: "Середній (2 сесії)",
+        deps: ["roles", "hybrid"],
+        unlocks: ["prod"],
+        x: 470, y: 170
+      },
+      {
+        id: "antifraud",
+        num: 6,
+        wave: 4,
+        category: "future",
+        statusLabel: "Майбутнє · P2",
+        statusToken: "--chart-5",
+        priority: "P2",
+        branch: "dev-deep-antifraud",
+        title: "Глибокий антифрод і персональний аудит",
+        summary: "Атрибуція браку попередньому виконавцю, виявлення передачі бейджа між станціями та персональний аудит дій майстрів/адмінів.",
+        scope: "Закриває людський фактор і змови без ускладнення інтерфейсу звичайного робітника.",
+        contracts: {
+          db: ["scan_events.station_id", "event_type='defect_return' (append-only)", "audit_log для ролей"],
+          api: ["Алерт CONCURRENT_STATIONS", "Персональна авторизація майстра/адміна"],
+          ui: ["Журнал інцидентів та повернень браку у /supervisor"]
+        },
+        tests: ["Симуляція одночасних сканів з 2 станцій", "Тест атрибуції браку на етап N-1"],
+        roi: "Середній–Високий",
+        effort: "Середній (2 сесії)",
+        deps: ["routes", "roles"],
+        unlocks: ["prod"],
+        x: 710, y: 30
+      },
+      {
+        id: "prod",
+        num: 7,
+        wave: 4,
+        category: "future",
+        statusLabel: "Майбутнє · P3",
+        statusToken: "--chart-5",
+        priority: "P3",
+        branch: "dev-prod-and-telemetry",
+        title: "Продакшн-деплой і ERP / IoT телеметрія",
+        summary: "Turnkey-запуск однією командою (Caddy + HTTPS), підключення зовнішніх ваг/стендів/ESP32 та легка інтеграція з ERP через Outbox.",
+        scope: "Готовність до реального сервера за межами ноутбука: X-Forwarded-For для rate-limit, external_id та ідемпотентний POST /api/telemetry.",
+        contracts: {
+          db: ["external_id у довідниках", "outbox_events + SQL-вітрини"],
+          api: ["POST /api/telemetry + ITelemetryAdapter", "X-Forwarded-For / ForwardedHeaders"],
+          ui: ["docker-compose.prod.yml + Caddyfile + .env.example"]
+        },
+        tests: ["Ідемпотентність external_event_id", "Тест PinAuthRateLimiter за reverse proxy", "Smoke-тест HTTPS деплою"],
+        roi: "Високий при масштабуванні",
+        effort: "Середній–Великий (3+ сесії)",
+        deps: ["hybrid", "simulator", "antifraud"],
+        unlocks: [],
+        x: 710, y: 170
+      }
+    ];
+
+    const NODE_W = 168;
+    const NODE_H = 68;
+    const WAVE_LABELS = [
+      { label: "ХВИЛЯ 1 · ЯДРО", x: 104 },
+      { label: "ХВИЛЯ 2 · КОНТРОЛЬ ЦЕХУ", x: 299 },
+      { label: "ХВИЛЯ 3 · ПАРТІЇ ТА СИМУЛЯЦІЯ", x: 554 },
+      { label: "ХВИЛЯ 4 · ПРОДАКШН", x: 794 }
+    ];
+
+    let activeFilter = "all";
+    let selectedId = "roles";
+
+    const byId = Object.fromEntries(ISLANDS.map((item) => [item.id, item]));
+
+    function getFilteredIslands() {
+      if (activeFilter === "all") return ISLANDS;
+      return ISLANDS.filter((item) => item.category === activeFilter);
+    }
+
+    function renderGraph() {
+      const svg = document.getElementById("dep-graph");
+      const selected = byId[selectedId];
+      const relatedSet = new Set([selectedId, ...selected.deps, ...selected.unlocks]);
+      const parts = [];
+
+      parts.push(`<defs>
+        <marker id="arrow-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)" opacity="0.45" />
+        </marker>
+        <marker id="arrow-active" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+        </marker>
+      </defs>`);
+
+      for (const w of WAVE_LABELS) {
+        parts.push(`<text x="${w.x}" y="18" text-anchor="middle" font-size="12" font-weight="600" fill="var(--muted-foreground)">${w.label}</text>`);
+      }
+
+      for (const item of ISLANDS) {
+        for (const depId of item.deps) {
+          const from = byId[depId];
+          const x1 = from.x + NODE_W;
+          const y1 = from.y + NODE_H / 2;
+          const x2 = item.x;
+          const y2 = item.y + NODE_H / 2;
+          const mx = (x1 + x2) / 2;
+          const isActive = (depId === selectedId || item.id === selectedId);
+          const stroke = isActive ? "var(--primary)" : "var(--muted-foreground)";
+          const opacity = isActive ? "0.95" : "0.28";
+          const width = isActive ? "2.4" : "1.4";
+          const marker = isActive ? "url(#arrow-active)" : "url(#arrow-muted)";
+          parts.push(`<path d="M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}" fill="none" stroke="${stroke}" stroke-width="${width}" opacity="${opacity}" marker-end="${marker}" />`);
+        }
+      }
+
+      for (const item of ISLANDS) {
+        const isSelected = item.id === selectedId;
+        const isRelated = relatedSet.has(item.id);
+        const matchesFilter = activeFilter === "all" || item.category === activeFilter;
+        const opacity = matchesFilter ? (isRelated ? "1" : "0.6") : "0.25";
+        const stroke = isSelected ? "var(--primary)" : `var(${item.statusToken})`;
+        const strokeWidth = isSelected ? "2.6" : "1.4";
+        const shortTitle = item.title.length > 21 ? `${item.title.slice(0, 20)}…` : item.title;
+
+        parts.push(`<g data-island="${item.id}" style="cursor:pointer; opacity:${opacity};">
+          <rect x="${item.x}" y="${item.y}" width="${NODE_W}" height="${NODE_H}" rx="12" fill="var(--content)" stroke="${stroke}" stroke-width="${strokeWidth}" />
+          <circle cx="${item.x + 16}" cy="${item.y + 20}" r="5" fill="var(${item.statusToken})" />
+          <text x="${item.x + 28}" y="${item.y + 24}" font-size="12" font-weight="700" fill="var(--foreground)">Острів ${item.num}</text>
+          <text x="${item.x + NODE_W - 10}" y="${item.y + 24}" text-anchor="end" font-size="12" fill="var(--muted-foreground)">${item.priority}</text>
+          <text x="${item.x + 12}" y="${item.y + 49}" font-size="12" font-weight="500" fill="var(--foreground)">${shortTitle}</text>
+        </g>`);
+      }
+
+      svg.innerHTML = parts.join("");
+      svg.querySelectorAll("[data-island]").forEach((node) => {
+        node.addEventListener("click", () => {
+          selectedId = node.getAttribute("data-island");
+          renderAll();
+        });
+      });
+    }
+
+    function renderGrid() {
+      const grid = document.getElementById("island-grid");
+      const items = getFilteredIslands();
+      grid.innerHTML = items.map((item) => {
+        const isSelected = item.id === selectedId;
+        const borderClass = isSelected ? "border-[var(--primary)] ring-2 ring-[var(--primary)]/30" : "border-[var(--border)]";
+        return `
+          <button type="button" data-card="${item.id}" class="text-left rounded-2xl border ${borderClass} bg-[var(--card)] p-4 transition hover:bg-[var(--content)] space-y-2.5 min-w-0">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-bold text-[var(--muted-foreground)]">ОСТРІВ ${item.num} · ХВИЛЯ ${item.wave}</span>
+              <span class="inline-flex items-center gap-1.5 rounded-full border border-[var(--card-border)] bg-[var(--content)] px-2.5 py-0.5 text-xs font-semibold text-[var(--foreground)] shrink-0">
+                <span class="h-2 w-2 rounded-full" style="background: var(${item.statusToken});"></span>
+                ${item.priority}
+              </span>
+            </div>
+            <div class="text-sm font-bold text-[var(--foreground)] leading-snug">${item.title}</div>
+            <p class="text-xs text-[var(--muted-foreground)] leading-relaxed">${item.summary}</p>
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--card-border)] text-xs">
+              <span class="font-medium" style="color: var(${item.statusToken});">${item.statusLabel}</span>
+              <span class="font-mono text-[var(--muted-foreground)] truncate max-w-[160px]">${item.branch}</span>
+            </div>
+          </button>
+        `;
+      }).join("");
+
+      grid.querySelectorAll("[data-card]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          selectedId = btn.getAttribute("data-card");
+          renderAll();
+        });
+      });
+    }
+
+    function renderInspector() {
+      const box = document.getElementById("inspector");
+      const item = byId[selectedId];
+      const depBadges = item.deps.length
+        ? item.deps.map((id) => `<button type="button" data-jump="${id}" class="rounded-lg border border-[var(--border)] bg-[var(--content)] px-2.5 py-1 text-xs font-medium text-[var(--foreground)] hover:border-[var(--primary)]">← ${byId[id].num}. ${byId[id].title.split(" ")[0]}</button>`).join("")
+        : `<span class="text-xs text-[var(--muted-foreground)]">Кореневий фундамент (без залежностей)</span>`;
+      const unlockBadges = item.unlocks.length
+        ? item.unlocks.map((id) => `<button type="button" data-jump="${id}" class="rounded-lg border border-[var(--border)] bg-[var(--content)] px-2.5 py-1 text-xs font-medium text-[var(--foreground)] hover:border-[var(--primary)]">→ ${byId[id].num}. ${byId[id].title.split(" ")[0]}</button>`).join("")
+        : `<span class="text-xs text-[var(--muted-foreground)]">Фінальний шар постачання</span>`;
+
+      box.innerHTML = `
+        <div class="flex items-start justify-between gap-3 border-b border-[var(--card-border)] pb-3">
+          <div class="space-y-1 min-w-0">
+            <div class="text-xs font-semibold uppercase tracking-wider" style="color: var(${item.statusToken});">
+              Острів ${item.num} · ${item.statusLabel}
+            </div>
+            <h3 class="text-lg font-bold text-[var(--foreground)] leading-snug">${item.title}</h3>
+            <div class="font-mono text-xs text-[var(--muted-foreground)]">Git: ${item.branch}</div>
+          </div>
+        </div>
+
+        <div class="space-y-1.5">
+          <div class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Ізольована відповідальність</div>
+          <p class="text-xs sm:text-sm text-[var(--foreground)] leading-relaxed">${item.scope}</p>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5">
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--content)] p-3">
+            <div class="text-xs text-[var(--muted-foreground)]">ROI</div>
+            <div class="mt-0.5 text-xs font-bold text-[var(--foreground)]">${item.roi}</div>
+          </div>
+          <div class="rounded-xl border border-[var(--card-border)] bg-[var(--content)] p-3">
+            <div class="text-xs text-[var(--muted-foreground)]">Оцінка обсягу</div>
+            <div class="mt-0.5 text-xs font-bold text-[var(--foreground)]">${item.effort}</div>
+          </div>
+        </div>
+
+        <div class="space-y-2 border-t border-[var(--card-border)] pt-3">
+          <div class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Контракти острова</div>
+          <div class="space-y-1.5 text-xs">
+            <div><strong class="text-[var(--foreground)]">БД:</strong> <span class="text-[var(--muted-foreground)]">${item.contracts.db.join(" · ")}</span></div>
+            <div><strong class="text-[var(--foreground)]">API:</strong> <span class="text-[var(--muted-foreground)]">${item.contracts.api.join(" · ")}</span></div>
+            <div><strong class="text-[var(--foreground)]">UI:</strong> <span class="text-[var(--muted-foreground)]">${item.contracts.ui.join(" · ")}</span></div>
+          </div>
+        </div>
+
+        <div class="space-y-2 border-t border-[var(--card-border)] pt-3">
+          <div class="text-xs font-semibold uppercase tracking-wider text-[var(--muted-foreground)]">Межа тестування</div>
+          <ul class="space-y-1 text-xs text-[var(--foreground)]">
+            ${item.tests.map((t) => `<li class="flex items-start gap-2"><span class="text-[var(--success)]">•</span><span>${t}</span></li>`).join("")}
+          </ul>
+        </div>
+
+        <div class="space-y-2.5 border-t border-[var(--card-border)] pt-3">
+          <div>
+            <div class="mb-1.5 text-xs font-semibold text-[var(--muted-foreground)]">Залежить від:</div>
+            <div class="flex flex-wrap gap-1.5">${depBadges}</div>
+          </div>
+          <div>
+            <div class="mb-1.5 text-xs font-semibold text-[var(--muted-foreground)]">Розблоковує:</div>
+            <div class="flex flex-wrap gap-1.5">${unlockBadges}</div>
+          </div>
+        </div>
+      `;
+
+      box.querySelectorAll("[data-jump]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          selectedId = btn.getAttribute("data-jump");
+          renderAll();
+        });
+      });
+    }
+
+    function renderFilterButtons() {
+      document.querySelectorAll(".filter-btn").forEach((btn) => {
+        const isCurrent = btn.getAttribute("data-filter") === activeFilter;
+        btn.className = isCurrent
+          ? "filter-btn rounded-xl border border-[var(--border)] bg-[var(--primary)] px-3.5 py-2 text-xs font-semibold text-[var(--primary-foreground)] transition"
+          : "filter-btn rounded-xl border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-medium text-[var(--foreground)] transition hover:bg-[var(--content)]";
+      });
+    }
+
+    function renderAll() {
+      renderFilterButtons();
+      renderGraph();
+      renderGrid();
+      renderInspector();
+    }
+
+    document.querySelectorAll(".filter-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeFilter = btn.getAttribute("data-filter");
+        const visible = getFilteredIslands();
+        if (visible.length && !visible.some((item) => item.id === selectedId)) {
+          selectedId = visible[0].id;
+        }
+        renderAll();
+      });
+    });
+
+    document.getElementById("toggle-matrix-btn").addEventListener("click", () => {
+      document.getElementById("priority-matrix").classList.toggle("hidden");
+    });
+
+    renderAll();
+  </script>
+</body>
+</html>
