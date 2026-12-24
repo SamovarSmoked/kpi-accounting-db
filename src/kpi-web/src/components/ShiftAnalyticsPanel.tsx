@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import {
   Activity,
   Award,
@@ -38,6 +39,86 @@ export function ShiftAnalyticsPanel({
   isLoading,
   showRevenue = true
 }: ShiftAnalyticsPanelProps) {
+  const derived = useMemo(() => {
+    if (!analytics) {
+      return null;
+    }
+
+    let maxHourlyTotal = 1;
+    for (const bucket of analytics.hourlyBuckets) {
+      const value = bucket.goodQty + bucket.defectQty;
+      if (value > maxHourlyTotal) {
+        maxHourlyTotal = value;
+      }
+    }
+
+    const totalPallets =
+      analytics.palletStatuses.inProduction +
+      analytics.palletStatuses.packed +
+      analytics.palletStatuses.sold +
+      analytics.palletStatuses.scrapped;
+
+    let maxOpTotal = 1;
+    for (const op of analytics.operationBreakdown) {
+      const value = op.goodQty + op.defectQty;
+      if (value > maxOpTotal) {
+        maxOpTotal = value;
+      }
+    }
+
+    const sortedWorkers = [...analytics.employeePerformance].sort(
+      (left, right) => right.summary.shiftEfficiency - left.summary.shiftEfficiency
+    );
+    let maxEfficiency = 1.2;
+    for (const item of sortedWorkers) {
+      if (item.summary.shiftEfficiency > maxEfficiency) {
+        maxEfficiency = item.summary.shiftEfficiency;
+      }
+    }
+
+    const shiftProgressPct = Math.min(
+      100,
+      Math.round((analytics.elapsedShiftHours / Math.max(1, analytics.standardShiftHours)) * 100)
+    );
+
+    const funnelItems = [
+      {
+        label: "В роботі",
+        count: analytics.palletStatuses.inProduction,
+        barClass: "bg-sky-500",
+        textClass: "text-sky-300"
+      },
+      {
+        label: "Упаковано",
+        count: analytics.palletStatuses.packed,
+        barClass: "bg-indigo-500",
+        textClass: "text-indigo-300"
+      },
+      {
+        label: "Відвантажено",
+        count: analytics.palletStatuses.sold,
+        barClass: "bg-emerald-500",
+        textClass: "text-emerald-300"
+      },
+      {
+        label: "Списано (брак)",
+        count: analytics.palletStatuses.scrapped,
+        barClass: "bg-rose-500",
+        textClass: "text-rose-300"
+      }
+    ];
+
+    return {
+      maxHourlyTotal,
+      totalPallets,
+      maxOpTotal,
+      sortedWorkers,
+      maxEfficiency,
+      shiftProgressPct,
+      funnelItems
+    };
+  }, [analytics]);
+
   if (isLoading && !analytics) {
     return (
       <div className="rounded-2xl border border-slate-800 bg-slate-900 p-10 text-center text-sm text-slate-400">
@@ -46,7 +127,7 @@ export function ShiftAnalyticsPanel({
     );
   }
 
-  if (!analytics) {
+  if (!analytics || !derived) {
     return (
       <div className="rounded-2xl border border-slate-800 bg-slate-900 p-10 text-center text-sm text-slate-400">
         Дані аналітики поки недоступні.
@@ -54,57 +135,15 @@ export function ShiftAnalyticsPanel({
     );
   }
 
-  const maxHourlyTotal = Math.max(
-    1,
-    ...analytics.hourlyBuckets.map((bucket) => bucket.goodQty + bucket.defectQty)
-  );
-  const totalPallets =
-    analytics.palletStatuses.inProduction +
-    analytics.palletStatuses.packed +
-    analytics.palletStatuses.sold +
-    analytics.palletStatuses.scrapped;
-  const maxOpTotal = Math.max(
-    1,
-    ...analytics.operationBreakdown.map((op) => op.goodQty + op.defectQty)
-  );
-  const sortedWorkers = [...analytics.employeePerformance].sort(
-    (left, right) => right.summary.shiftEfficiency - left.summary.shiftEfficiency
-  );
-  const maxEfficiency = Math.max(
-    1.2,
-    ...sortedWorkers.map((item) => item.summary.shiftEfficiency)
-  );
-  const shiftProgressPct = Math.min(
-    100,
-    Math.round((analytics.elapsedShiftHours / Math.max(1, analytics.standardShiftHours)) * 100)
-  );
-
-  const funnelItems = [
-    {
-      label: "В роботі",
-      count: analytics.palletStatuses.inProduction,
-      barClass: "bg-sky-500",
-      textClass: "text-sky-300"
-    },
-    {
-      label: "Упаковано",
-      count: analytics.palletStatuses.packed,
-      barClass: "bg-indigo-500",
-      textClass: "text-indigo-300"
-    },
-    {
-      label: "Відвантажено",
-      count: analytics.palletStatuses.sold,
-      barClass: "bg-emerald-500",
-      textClass: "text-emerald-300"
-    },
-    {
-      label: "Списано (брак)",
-      count: analytics.palletStatuses.scrapped,
-      barClass: "bg-rose-500",
-      textClass: "text-rose-300"
-    }
-  ];
+  const {
+    maxHourlyTotal,
+    totalPallets,
+    maxOpTotal,
+    sortedWorkers,
+    maxEfficiency,
+    shiftProgressPct,
+    funnelItems
+  } = derived;
 
   return (
     <div className="space-y-6">

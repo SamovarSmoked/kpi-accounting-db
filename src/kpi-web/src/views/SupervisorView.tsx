@@ -14,6 +14,7 @@ import { QrLabelModal, type QrLabelTarget } from "../components/QrLabelModal";
 import { RolePinGate } from "../components/RolePinGate";
 import { ShiftAnalyticsPanel } from "../components/ShiftAnalyticsPanel";
 import { TsplPrinterControls } from "../components/TsplPrinterControls";
+import { useTsplPrinter } from "../hooks/useTsplPrinter";
 import type {
   AuxiliaryTask,
   AuxiliaryWorkLog,
@@ -23,12 +24,8 @@ import type {
   Shift,
   ShiftAnalyticsResponse
 } from "../types/kpi";
-import {
-  buildTsplLabel,
-  type LabelSizePreset,
-  type PrinterTransport,
-  tsplPrinterClient
-} from "../utils/tsplPrinter";
+import { buildEmployeeQrTarget, buildPalletQrTarget } from "../utils/qrTargets";
+import { tsplPrinterClient } from "../utils/tsplPrinter";
 
 interface SupervisorViewProps {
   activeShift: Shift | null;
@@ -45,30 +42,6 @@ interface SupervisorViewProps {
 
 type SupervisorTab = "shift" | "pallets" | "analytics";
 type QrCatalogTab = "pallets" | "employees";
-
-function buildEmployeeQrTarget(employee: Employee): QrLabelTarget {
-  const payload = employee.qrToken || employee.badgeCode;
-  return {
-    kind: "employee",
-    id: employee.id,
-    title: employee.fullName,
-    subtitle: `${employee.badgeCode} · ${employee.roleTitle}`,
-    qrPayload: payload,
-    filename: `badge-${employee.badgeCode.toLowerCase()}.tspl`
-  };
-}
-
-function buildPalletQrTarget(pallet: Pallet, products: Product[]): QrLabelTarget {
-  const product = products.find((item) => item.id === pallet.productId);
-  return {
-    kind: "pallet",
-    id: pallet.id,
-    title: pallet.qrCode,
-    subtitle: product ? `${product.sku} · ${pallet.plannedQty} шт.` : `${pallet.plannedQty} шт.`,
-    qrPayload: pallet.qrCode,
-    filename: `pallet-${pallet.qrCode.toLowerCase()}.tspl`
-  };
-}
 
 export function SupervisorView({
   activeShift,
@@ -98,29 +71,6 @@ export function SupervisorView({
   const [qrSearch, setQrSearch] = useState("");
   const [qrTarget, setQrTarget] = useState<QrLabelTarget | null>(null);
 
-  const [labelSize, setLabelSize] = useState<LabelSizePreset>("30x20");
-  const [autoPrintOnCreate, setAutoPrintOnCreate] = useState(true);
-  const [serverRfcommSupported, setServerRfcommSupported] = useState(false);
-  const [serverBtEnabled, setServerBtEnabled] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem("kpi.serverBtEnabled") === "true";
-    } catch {
-      return false;
-    }
-  });
-  const [serverBtMac, setServerBtMac] = useState<string>(() => {
-    try {
-      return window.localStorage.getItem("kpi.serverBtMac") ?? "";
-    } catch {
-      return "";
-    }
-  });
-  const [printerState, setPrinterState] = useState<{
-    transport: PrinterTransport;
-    deviceName: string | null;
-    connected: boolean;
-  }>(() => tsplPrinterClient.getStatus());
-
   useEffect(() => {
     if (!palletProductId && products.length > 0) {
       setPalletProductId(String(products[0].id));
@@ -140,6 +90,13 @@ export function SupervisorView({
     },
     [onLocked]
   );
+
+  const printer = useTsplPrinter({
+    role: "supervisor",
+    onAuthError: handleAuthError,
+    onMessage: setActionMessage,
+    setBusy: setIsBusy
+  });
 
   const loadEmployees = useCallback(async () => {
     if (!isUnlocked) {
@@ -172,29 +129,17 @@ export function SupervisorView({
     if (!isUnlocked) {
       return;
     }
-    void loadEmployees();
-    void loadAnalytics();
-  }, [isUnlocked, refreshKey, loadEmployees, loadAnalytics]);
+    if (activeTab === "shift" || activeTab === "pallets") {
+      void loadEmployees();
+    }
+  }, [isUnlocked, activeTab, refreshKey, loadEmployees]);
 
   useEffect(() => {
-    let cancelled = false;
-    void kpiApi
-      .getTsplPrinterStatus()
-      .then((status) => {
-        if (cancelled) {
-          return;
-        }
-        setServerRfcommSupported(status.serverRfcommSupported);
-        if (!serverBtMac && status.defaultBluetoothMac) {
-          setServerBtMac(status.defaultBluetoothMac);
-        }
-      })
-      .catch(() => undefined);
-
-    return () => {
-      cancelled = true;
-    };
-  }, [serverBtMac]);
+    if (!isUnlocked || activeTab !== "analytics") {
+      return;
+    }
+    void loadAnalytics();
+  }, [isUnlocked, activeTab, refreshKey, loadAnalytics]);
 
   const pendingLogs = useMemo(
     () =>
@@ -249,95 +194,6 @@ export function SupervisorView({
         employee.badgeCode.toLowerCase().includes(query)
     );
   }, [employees, qrSearch]);
-
-  const sendTsplServerBt = async (tsplContent: string, labelName: string) => {
-    const trimmedMac = serverBtMac.trim();
-    if (trimmedMac.length < 12) {
-      setActionMessage({ tone: "err", text: "Вкажіть MAC-адресу Bluetooth-принтера." });
-      return;
-    }
-    const result = await kpiApi.printTsplViaServer(trimmedMac, tsplContent, "supervisor");
-    setActionMessage({
-      tone: "ok",
-      text: `Надіслано через BT (${result.bluetoothMac}): ${labelName} (${result.bytesSent} байт).`
-    });
-  };
-
-  const handlePrintTarget = async (target: QrLabelTarget) => {
-    const tspl = buildTsplLabel({
-      title: target.title,
-      subtitle: target.subtitle,
-      qrPayload: target.qrPayload,
-      size: labelSize
-    });
-    setIsBusy(true);
-    try {
-      if (serverRfcommSupported && serverBtEnabled && serverBtMac.trim().length >= 12) {
-        await sendTsplServerBt(tspl, target.title);
-      } else {
-        await tsplPrinterClient.printRawTspl(tspl);
-        setActionMessage({ tone: "ok", text: `Надруковано: ${target.title}` });
-      }
-    } catch (error) {
-      if (!handleAuthError(error)) {
-        const message = error instanceof Error ? error.message : "Помилка друку TSPL.";
-        setActionMessage({ tone: "err", text: message });
-      }
-    } finally {
-      setIsBusy(false);
-    }
-  };
-
-  const handleTestServerBt = async () => {
-    setIsBusy(true);
-    try {
-      const sample = buildTsplLabel({
-        title: "KPI TEST",
-        subtitle: "30x20 mm",
-        qrPayload: "PLT-TEST-0001",
-        size: labelSize
-      });
-      await sendTsplServerBt(sample, "Тестова етикетка");
-    } catch (error) {
-      if (!handleAuthError(error)) {
-        const message = error instanceof Error ? error.message : "Помилка тестового друку.";
-        setActionMessage({ tone: "err", text: message });
-      }
-    } finally {
-      setIsBusy(false);
-    }
-  };
-
-  const handleConnectBle = async () => {
-    setIsBusy(true);
-    try {
-      await tsplPrinterClient.connectBluetooth();
-      setPrinterState(tsplPrinterClient.getStatus());
-      setActionMessage({ tone: "ok", text: "Web Bluetooth принтер підключено." });
-    } catch (error) {
-      setActionMessage({ tone: "err", text: error instanceof Error ? error.message : "Помилка BLE." });
-    } finally {
-      setIsBusy(false);
-    }
-  };
-
-  const handleConnectSerial = async () => {
-    setIsBusy(true);
-    try {
-      await tsplPrinterClient.connectSerial();
-      setPrinterState(tsplPrinterClient.getStatus());
-      setActionMessage({ tone: "ok", text: "Serial / COM принтер підключено." });
-    } catch (error) {
-      setActionMessage({ tone: "err", text: error instanceof Error ? error.message : "Помилка Serial." });
-    } finally {
-      setIsBusy(false);
-    }
-  };
-
-  const handleDisconnectPrinter = async () => {
-    await tsplPrinterClient.disconnect();
-    setPrinterState(tsplPrinterClient.getStatus());
-  };
 
   const handleDecision = async (logId: number, approve: boolean) => {
     setIsBusy(true);
@@ -396,11 +252,8 @@ export function SupervisorView({
       setQrTarget(target);
       setPalletQr("");
       setActionMessage({ tone: "ok", text: `Створено палету ${created.qrCode} (${created.plannedQty} шт.).` });
-      if (autoPrintOnCreate) {
-        const canServerBt = serverRfcommSupported && serverBtEnabled && serverBtMac.trim().length >= 12;
-        if (canServerBt || printerState.connected) {
-          await handlePrintTarget(target);
-        }
+      if (printer.canAutoPrint) {
+        await printer.printTarget(target);
       }
       await onRefresh();
     } catch (error) {
@@ -471,8 +324,6 @@ export function SupervisorView({
           disabled={isBusy}
           onClick={() => {
             void onRefresh();
-            void loadAnalytics();
-            void loadEmployees();
           }}
           className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
         >
@@ -594,35 +445,21 @@ export function SupervisorView({
       {activeTab === "pallets" && (
         <div className="space-y-6">
           <TsplPrinterControls
-            labelSize={labelSize}
-            onChangeLabelSize={setLabelSize}
-            autoPrintOnCreate={autoPrintOnCreate}
-            onChangeAutoPrint={setAutoPrintOnCreate}
-            serverRfcommSupported={serverRfcommSupported}
-            serverBtEnabled={serverBtEnabled}
-            onChangeServerBtEnabled={(checked) => {
-              setServerBtEnabled(checked);
-              try {
-                window.localStorage.setItem("kpi.serverBtEnabled", String(checked));
-              } catch {
-                return;
-              }
-            }}
-            serverBtMac={serverBtMac}
-            onChangeServerBtMac={(value) => {
-              setServerBtMac(value);
-              try {
-                window.localStorage.setItem("kpi.serverBtMac", value);
-              } catch {
-                return;
-              }
-            }}
-            printerState={printerState}
+            labelSize={printer.labelSize}
+            onChangeLabelSize={printer.setLabelSize}
+            autoPrintOnCreate={printer.autoPrintOnCreate}
+            onChangeAutoPrint={printer.setAutoPrintOnCreate}
+            serverRfcommSupported={printer.serverRfcommSupported}
+            serverBtEnabled={printer.serverBtEnabled}
+            onChangeServerBtEnabled={printer.updateServerBtEnabled}
+            serverBtMac={printer.serverBtMac}
+            onChangeServerBtMac={printer.updateServerBtMac}
+            printerState={printer.printerState}
             isBusy={isBusy}
-            onTestServerBt={() => void handleTestServerBt()}
-            onConnectBle={() => void handleConnectBle()}
-            onConnectSerial={() => void handleConnectSerial()}
-            onDisconnectPrinter={() => void handleDisconnectPrinter()}
+            onTestServerBt={() => void printer.testServerBt("KPI TEST", "PLT-TEST-0001")}
+            onConnectBle={() => void printer.connectBle()}
+            onConnectSerial={() => void printer.connectSerial()}
+            onDisconnectPrinter={() => void printer.disconnectPrinter()}
           />
 
           <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
@@ -782,14 +619,14 @@ export function SupervisorView({
       {qrTarget && (
         <QrLabelModal
           target={qrTarget}
-          labelSize={labelSize}
-          printerConnected={printerState.connected}
-          serverBtEnabled={serverRfcommSupported && serverBtEnabled}
-          serverBtMac={serverBtMac}
+          labelSize={printer.labelSize}
+          printerConnected={printer.printerState.connected}
+          serverBtEnabled={printer.serverRfcommSupported && printer.serverBtEnabled}
+          serverBtMac={printer.serverBtMac}
           isBusy={isBusy}
           onClose={() => setQrTarget(null)}
           onPrintTspl={(tspl) => tsplPrinterClient.printRawTspl(tspl)}
-          onPrintServerBt={(tspl) => sendTsplServerBt(tspl, qrTarget.title)}
+          onPrintServerBt={(tspl) => printer.sendTsplServerBt(tspl, qrTarget.title)}
         />
       )}
     </div>

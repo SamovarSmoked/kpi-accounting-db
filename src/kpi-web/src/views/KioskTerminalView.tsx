@@ -136,6 +136,7 @@ export function KioskTerminalView({
 
   const scanInputRef = useRef<HTMLInputElement | null>(null);
   const flashTimerRef = useRef<number | null>(null);
+  const focusTimerRef = useRef<number | null>(null);
   const wedgeBufferRef = useRef("");
   const wedgeLastKeyMsRef = useRef(0);
   const submitCodeRef = useRef<(rawValue: string) => Promise<void>>(async () => undefined);
@@ -165,7 +166,11 @@ export function KioskTerminalView({
   );
 
   const focusScanInput = useCallback(() => {
-    window.setTimeout(() => {
+    if (focusTimerRef.current !== null) {
+      window.clearTimeout(focusTimerRef.current);
+    }
+    focusTimerRef.current = window.setTimeout(() => {
+      focusTimerRef.current = null;
       if (!showSettingsModal && !showDefectModal && !showAuxModal) {
         scanInputRef.current?.focus();
       }
@@ -192,6 +197,9 @@ export function KioskTerminalView({
         window.clearTimeout(flashTimerRef.current);
       }
       setFlash(state);
+      if (state.tone === "error") {
+        setStatusNotice(`${state.title} — ${state.detail}`);
+      }
       playFeedbackTone(state.tone);
       const duration = state.tone === "success" ? FLASH_SUCCESS_MS : FLASH_ERROR_MS;
       flashTimerRef.current = window.setTimeout(() => {
@@ -207,6 +215,9 @@ export function KioskTerminalView({
     return () => {
       if (flashTimerRef.current !== null) {
         window.clearTimeout(flashTimerRef.current);
+      }
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
       }
     };
   }, []);
@@ -443,7 +454,8 @@ export function KioskTerminalView({
 
   const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    void processScannedCode(scanInput);
+    const submittedValue = scanInputRef.current?.value || scanInput;
+    void processScannedCode(submittedValue);
   };
 
   const handleMicroTask = async (task: AuxiliaryTask) => {

@@ -37,8 +37,10 @@ export function App() {
   const [supervisorUnlocked, setSupervisorUnlocked] = useState(false);
   const [adminUnlocked, setAdminUnlocked] = useState(false);
   const refreshTimerRef = useRef<number | null>(null);
+  const routeRef = useRef(route);
+  routeRef.current = route;
 
-  const loadCatalogs = useCallback(async () => {
+  const loadBaseCatalogs = useCallback(async () => {
     try {
       const [operationsData, workstationTypesData, tasksData] = await Promise.all([
         kpiApi.getOperations(),
@@ -49,36 +51,40 @@ export function App() {
       setOperations(operationsData);
       setWorkstationTypes(workstationTypesData);
       setAuxiliaryTasks(tasksData);
-
-      if (route === "supervisor" || route === "admin") {
-        const [productsData, productRoutesData] = await Promise.all([
-          kpiApi.getProducts(),
-          kpiApi.getProductRoutes()
-        ]);
-        setProducts(productsData);
-        setProductRoutes(productRoutesData);
-      }
-
       setApiError(null);
     } catch {
       setApiError("Не вдалося підключитися до API / PostgreSQL. Перевірте, чи запущено сервер.");
     }
-  }, [route]);
+  }, []);
+
+  const loadProductCatalogs = useCallback(async () => {
+    try {
+      const [productsData, productRoutesData] = await Promise.all([
+        kpiApi.getProducts(),
+        kpiApi.getProductRoutes()
+      ]);
+      setProducts(productsData);
+      setProductRoutes(productRoutesData);
+      setApiError(null);
+    } catch {
+      setApiError("Не вдалося підключитися до API / PostgreSQL. Перевірте, чи запущено сервер.");
+    }
+  }, []);
 
   const loadLiveState = useCallback(async () => {
     try {
-      const [healthData, boardData, logsData] = await Promise.all([
+      const needsPallets = routeRef.current === "supervisor";
+      const [healthData, boardData, logsData, palletsData] = await Promise.all([
         kpiApi.getHealth(),
         kpiApi.getBoard(),
-        kpiApi.getAuxiliaryLogs()
+        kpiApi.getAuxiliaryLogs(),
+        needsPallets ? kpiApi.getPallets() : Promise.resolve(null)
       ]);
 
       setHealth(healthData);
       setBoard(boardData);
       setAuxiliaryLogs(logsData);
-
-      if (route === "supervisor") {
-        const palletsData = await kpiApi.getPallets();
+      if (palletsData !== null) {
         setPallets(palletsData);
       }
 
@@ -89,15 +95,31 @@ export function App() {
     } finally {
       setIsLoading(false);
     }
-  }, [route]);
+  }, []);
 
   const loadAll = useCallback(async () => {
-    await Promise.all([loadCatalogs(), loadLiveState()]);
-  }, [loadCatalogs, loadLiveState]);
+    const tasks: Array<Promise<void>> = [loadBaseCatalogs(), loadLiveState()];
+    if (routeRef.current === "supervisor" || routeRef.current === "admin") {
+      tasks.push(loadProductCatalogs());
+    }
+    await Promise.all(tasks);
+  }, [loadBaseCatalogs, loadLiveState, loadProductCatalogs]);
 
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    void Promise.all([loadBaseCatalogs(), loadLiveState()]);
+  }, [loadBaseCatalogs, loadLiveState]);
+
+  useEffect(() => {
+    if (route === "supervisor" || route === "admin") {
+      void loadProductCatalogs();
+    }
+    if (route === "supervisor") {
+      void kpiApi
+        .getPallets()
+        .then(setPallets)
+        .catch(() => undefined);
+    }
+  }, [route, loadProductCatalogs]);
 
   useEffect(() => {
     return () => {
@@ -123,6 +145,11 @@ export function App() {
     () => auxiliaryLogs.filter((log) => log.status === "pending_approval").length,
     [auxiliaryLogs]
   );
+
+  const handleSupervisorUnlocked = useCallback(() => setSupervisorUnlocked(true), []);
+  const handleSupervisorLocked = useCallback(() => setSupervisorUnlocked(false), []);
+  const handleAdminUnlocked = useCallback(() => setAdminUnlocked(true), []);
+  const handleAdminLocked = useCallback(() => setAdminUnlocked(false), []);
 
   const employeeSummaries = board?.employeeSummaries ?? [];
 
@@ -205,8 +232,8 @@ export function App() {
             auxiliaryLogs={auxiliaryLogs}
             refreshKey={refreshKey}
             isUnlocked={supervisorUnlocked}
-            onUnlocked={() => setSupervisorUnlocked(true)}
-            onLocked={() => setSupervisorUnlocked(false)}
+            onUnlocked={handleSupervisorUnlocked}
+            onLocked={handleSupervisorLocked}
             onRefresh={loadAll}
           />
         ) : (
@@ -217,8 +244,8 @@ export function App() {
             productRoutes={productRoutes}
             refreshKey={refreshKey}
             isUnlocked={adminUnlocked}
-            onUnlocked={() => setAdminUnlocked(true)}
-            onLocked={() => setAdminUnlocked(false)}
+            onUnlocked={handleAdminUnlocked}
+            onLocked={handleAdminLocked}
             onRefresh={loadAll}
             onNavigate={navigate}
           />

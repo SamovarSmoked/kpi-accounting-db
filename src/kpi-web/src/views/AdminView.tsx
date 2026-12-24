@@ -1,4 +1,4 @@
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -18,6 +18,7 @@ import { QrLabelModal, type QrLabelTarget } from "../components/QrLabelModal";
 import { RolePinGate } from "../components/RolePinGate";
 import { ShiftAnalyticsPanel } from "../components/ShiftAnalyticsPanel";
 import { TsplPrinterControls } from "../components/TsplPrinterControls";
+import { useTsplPrinter } from "../hooks/useTsplPrinter";
 import type {
   AppRoute,
   Employee,
@@ -29,12 +30,8 @@ import type {
   SystemRole,
   WorkstationType
 } from "../types/kpi";
-import {
-  buildTsplLabel,
-  type LabelSizePreset,
-  type PrinterTransport,
-  tsplPrinterClient
-} from "../utils/tsplPrinter";
+import { buildEmployeeQrTarget } from "../utils/qrTargets";
+import { tsplPrinterClient } from "../utils/tsplPrinter";
 
 interface AdminViewProps {
   operations: Operation[];
@@ -57,18 +54,6 @@ const SYSTEM_ROLE_LABELS: Record<SystemRole, string> = {
   admin: "Адмін",
   director: "Директор (резерв)"
 };
-
-function buildEmployeeQrTarget(employee: Employee): QrLabelTarget {
-  const payload = employee.qrToken || employee.badgeCode;
-  return {
-    kind: "employee",
-    id: employee.id,
-    title: employee.fullName,
-    subtitle: `${employee.badgeCode} · ${employee.roleTitle}`,
-    qrPayload: payload,
-    filename: `badge-${employee.badgeCode.toLowerCase()}.tspl`
-  };
-}
 
 export function AdminView({
   operations,
@@ -120,29 +105,8 @@ export function AdminView({
   const [inlineOpNorm, setInlineOpNorm] = useState("20");
   const [inlineOpWsId, setInlineOpWsId] = useState("");
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
-
-  const [labelSize, setLabelSize] = useState<LabelSizePreset>("30x20");
-  const [autoPrintOnCreate, setAutoPrintOnCreate] = useState(true);
-  const [serverRfcommSupported, setServerRfcommSupported] = useState(false);
-  const [serverBtEnabled, setServerBtEnabled] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem("kpi.serverBtEnabled") === "true";
-    } catch {
-      return false;
-    }
-  });
-  const [serverBtMac, setServerBtMac] = useState<string>(() => {
-    try {
-      return window.localStorage.getItem("kpi.serverBtMac") ?? "";
-    } catch {
-      return "";
-    }
-  });
-  const [printerState, setPrinterState] = useState<{
-    transport: PrinterTransport;
-    deviceName: string | null;
-    connected: boolean;
-  }>(() => tsplPrinterClient.getStatus());
+  const hourlyRateRef = useRef(hourlyRate);
+  hourlyRateRef.current = hourlyRate;
 
   const handleAuthError = useCallback(
     (error: unknown): boolean => {
@@ -159,55 +123,74 @@ export function AdminView({
     [onLocked]
   );
 
-  const loadAdminData = useCallback(async () => {
+  const printer = useTsplPrinter({
+    role: "admin",
+    onAuthError: handleAuthError,
+    onMessage: setActionMessage,
+    setBusy: setIsBusy
+  });
+
+  const loadEmployees = useCallback(async () => {
+    if (!isUnlocked) {
+      return;
+    }
+    try {
+      const empData = await kpiApi.getSupervisorEmployees("admin");
+      setEmployees(empData);
+    } catch (error) {
+      handleAuthError(error);
+    }
+  }, [isUnlocked, handleAuthError]);
+
+  const loadAnalytics = useCallback(async () => {
     if (!isUnlocked) {
       return;
     }
     setIsLoadingAnalytics(true);
     try {
-      const rateNumber = Number(hourlyRate);
-      const validRate = Number.isFinite(rateNumber) && rateNumber >= 0 ? rateNumber : undefined;
-      const [empData, analyticsData, payrollData] = await Promise.all([
-        kpiApi.getSupervisorEmployees("admin"),
-        kpiApi.getShiftAnalytics("admin"),
-        kpiApi.getShiftPayroll(validRate)
-      ]);
-      setEmployees(empData);
+      const analyticsData = await kpiApi.getShiftAnalytics("admin");
       setAnalytics(analyticsData);
-      setPayroll(payrollData);
     } catch (error) {
       handleAuthError(error);
     } finally {
       setIsLoadingAnalytics(false);
     }
-  }, [isUnlocked, hourlyRate, handleAuthError]);
+  }, [isUnlocked, handleAuthError]);
+
+  const loadPayroll = useCallback(async () => {
+    if (!isUnlocked) {
+      return;
+    }
+    try {
+      const rateNumber = Number(hourlyRateRef.current);
+      const validRate = Number.isFinite(rateNumber) && rateNumber >= 0 ? rateNumber : undefined;
+      const payrollData = await kpiApi.getShiftPayroll(validRate);
+      setPayroll(payrollData);
+    } catch (error) {
+      handleAuthError(error);
+    }
+  }, [isUnlocked, handleAuthError]);
 
   useEffect(() => {
     if (!isUnlocked) {
       return;
     }
-    void loadAdminData();
-  }, [isUnlocked, refreshKey, loadAdminData]);
+    void loadEmployees();
+  }, [isUnlocked, loadEmployees]);
 
   useEffect(() => {
-    let cancelled = false;
-    void kpiApi
-      .getTsplPrinterStatus()
-      .then((status) => {
-        if (cancelled) {
-          return;
-        }
-        setServerRfcommSupported(status.serverRfcommSupported);
-        if (!serverBtMac && status.defaultBluetoothMac) {
-          setServerBtMac(status.defaultBluetoothMac);
-        }
-      })
-      .catch(() => undefined);
+    if (!isUnlocked || activeTab !== "staff") {
+      return;
+    }
+    void loadEmployees();
+  }, [isUnlocked, activeTab, refreshKey, loadEmployees]);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [serverBtMac]);
+  useEffect(() => {
+    if (!isUnlocked || activeTab !== "analytics") {
+      return;
+    }
+    void Promise.all([loadAnalytics(), loadPayroll()]);
+  }, [isUnlocked, activeTab, refreshKey, loadAnalytics, loadPayroll]);
 
   const routesByProductId = useMemo(() => {
     const map = new Map<number, ProductRouteStep[]>();
@@ -249,7 +232,7 @@ export function AdminView({
       setEmpName("");
       setActionMessage({ tone: "ok", text: `Додано працівника ${created.fullName} (${created.badgeCode}).` });
       setQrTarget(buildEmployeeQrTarget(created));
-      await loadAdminData();
+      await loadEmployees();
     } catch (error) {
       if (!handleAuthError(error)) {
         const message = error instanceof ApiRequestError ? error.message : "Помилка додавання працівника.";
@@ -270,7 +253,7 @@ export function AdminView({
         roleTitle: employee.roleTitle
       });
       setActionMessage({ tone: "ok", text: `Оновлено роль для ${employee.fullName}: ${SYSTEM_ROLE_LABELS[nextRole]}.` });
-      await loadAdminData();
+      await loadEmployees();
     } catch (error) {
       if (!handleAuthError(error)) {
         const message = error instanceof ApiRequestError ? error.message : "Не вдалося оновити роль.";
@@ -288,7 +271,7 @@ export function AdminView({
       const updated = await kpiApi.regenerateEmployeeQr(employeeId);
       setActionMessage({ tone: "ok", text: `QR-бейдж перевипущено для ${updated.fullName}.` });
       setQrTarget(buildEmployeeQrTarget(updated));
-      await loadAdminData();
+      await loadEmployees();
     } catch (error) {
       if (!handleAuthError(error)) {
         const message = error instanceof ApiRequestError ? error.message : "Помилка перевипуску QR.";
@@ -468,34 +451,6 @@ export function AdminView({
     });
   };
 
-  const sendTsplServerBt = async (tsplContent: string, labelName: string) => {
-    const trimmedMac = serverBtMac.trim();
-    const result = await kpiApi.printTsplViaServer(trimmedMac, tsplContent, "admin");
-    setActionMessage({
-      tone: "ok",
-      text: `Надіслано через BT (${result.bluetoothMac}): ${labelName} (${result.bytesSent} байт).`
-    });
-  };
-
-  const handleTestServerBt = async () => {
-    setIsBusy(true);
-    try {
-      const sample = buildTsplLabel({
-        title: "KPI ADMIN",
-        subtitle: "30x20 mm",
-        qrPayload: "PLT-TEST-ADMIN",
-        size: labelSize
-      });
-      await sendTsplServerBt(sample, "Тестова етикетка");
-    } catch (error) {
-      if (!handleAuthError(error)) {
-        setActionMessage({ tone: "err", text: error instanceof Error ? error.message : "Помилка друку." });
-      }
-    } finally {
-      setIsBusy(false);
-    }
-  };
-
   if (!isUnlocked) {
     return (
       <RolePinGate
@@ -546,7 +501,6 @@ export function AdminView({
           disabled={isBusy}
           onClick={() => {
             void onRefresh();
-            void loadAdminData();
           }}
           className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800"
         >
@@ -593,7 +547,7 @@ export function AdminView({
                 />
                 <button
                   type="button"
-                  onClick={() => void loadAdminData()}
+                  onClick={() => void loadPayroll()}
                   className="rounded-lg bg-violet-500 px-3 py-1.5 font-semibold text-white hover:bg-violet-400"
                 >
                   Перерахувати
@@ -1195,59 +1149,21 @@ export function AdminView({
       {activeTab === "system" && (
         <div className="space-y-6">
           <TsplPrinterControls
-            labelSize={labelSize}
-            onChangeLabelSize={setLabelSize}
-            autoPrintOnCreate={autoPrintOnCreate}
-            onChangeAutoPrint={setAutoPrintOnCreate}
-            serverRfcommSupported={serverRfcommSupported}
-            serverBtEnabled={serverBtEnabled}
-            onChangeServerBtEnabled={(checked) => {
-              setServerBtEnabled(checked);
-              try {
-                window.localStorage.setItem("kpi.serverBtEnabled", String(checked));
-              } catch {
-                return;
-              }
-            }}
-            serverBtMac={serverBtMac}
-            onChangeServerBtMac={(value) => {
-              setServerBtMac(value);
-              try {
-                window.localStorage.setItem("kpi.serverBtMac", value);
-              } catch {
-                return;
-              }
-            }}
-            printerState={printerState}
+            labelSize={printer.labelSize}
+            onChangeLabelSize={printer.setLabelSize}
+            autoPrintOnCreate={printer.autoPrintOnCreate}
+            onChangeAutoPrint={printer.setAutoPrintOnCreate}
+            serverRfcommSupported={printer.serverRfcommSupported}
+            serverBtEnabled={printer.serverBtEnabled}
+            onChangeServerBtEnabled={printer.updateServerBtEnabled}
+            serverBtMac={printer.serverBtMac}
+            onChangeServerBtMac={printer.updateServerBtMac}
+            printerState={printer.printerState}
             isBusy={isBusy}
-            onTestServerBt={() => void handleTestServerBt()}
-            onConnectBle={() =>
-              void tsplPrinterClient
-                .connectBluetooth()
-                .then(() => setPrinterState(tsplPrinterClient.getStatus()))
-                .catch((error: unknown) =>
-                  setActionMessage({
-                    tone: "err",
-                    text: error instanceof Error ? error.message : "Помилка BLE."
-                  })
-                )
-            }
-            onConnectSerial={() =>
-              void tsplPrinterClient
-                .connectSerial()
-                .then(() => setPrinterState(tsplPrinterClient.getStatus()))
-                .catch((error: unknown) =>
-                  setActionMessage({
-                    tone: "err",
-                    text: error instanceof Error ? error.message : "Помилка Serial."
-                  })
-                )
-            }
-            onDisconnectPrinter={() =>
-              void tsplPrinterClient
-                .disconnect()
-                .then(() => setPrinterState(tsplPrinterClient.getStatus()))
-            }
+            onTestServerBt={() => void printer.testServerBt("KPI ADMIN", "PLT-TEST-ADMIN")}
+            onConnectBle={() => void printer.connectBle()}
+            onConnectSerial={() => void printer.connectSerial()}
+            onDisconnectPrinter={() => void printer.disconnectPrinter()}
           />
 
           <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
@@ -1291,14 +1207,14 @@ export function AdminView({
       {qrTarget && (
         <QrLabelModal
           target={qrTarget}
-          labelSize={labelSize}
-          printerConnected={printerState.connected}
-          serverBtEnabled={serverRfcommSupported && serverBtEnabled}
-          serverBtMac={serverBtMac}
+          labelSize={printer.labelSize}
+          printerConnected={printer.printerState.connected}
+          serverBtEnabled={printer.serverRfcommSupported && printer.serverBtEnabled}
+          serverBtMac={printer.serverBtMac}
           isBusy={isBusy}
           onClose={() => setQrTarget(null)}
           onPrintTspl={(tspl) => tsplPrinterClient.printRawTspl(tspl)}
-          onPrintServerBt={(tspl) => sendTsplServerBt(tspl, qrTarget.title)}
+          onPrintServerBt={(tspl) => printer.sendTsplServerBt(tspl, qrTarget.title)}
           onRegenerate={
             qrTarget.kind === "employee"
               ? () => handleRegenerateQr(qrTarget.id)

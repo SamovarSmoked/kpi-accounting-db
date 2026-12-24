@@ -117,42 +117,42 @@ export function ShopBoardView({
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-950/60 text-xs uppercase tracking-wider text-slate-400">
               <tr>
-                <th className="px-5 py-3">Робітник</th>
-                <th className="px-4 py-3 text-right">Заробл. год</th>
-                <th className="px-4 py-3 text-right">Виробн. год</th>
-                <th className="px-4 py-3 text-right">Доп. (підтв.)</th>
-                <th className="px-4 py-3 text-right">Доп. (очікує)</th>
-                <th className="px-4 py-3 text-right">Ефективн.</th>
-                <th className="px-4 py-3 text-right">Якість</th>
-                <th className="px-5 py-3 text-right">KPI коеф.</th>
+                <th className="px-3 py-3 sm:px-5">Робітник</th>
+                <th className="px-3 py-3 text-right">Заробл. год</th>
+                <th className="hidden px-3 py-3 text-right lg:table-cell">Виробн. год</th>
+                <th className="hidden px-3 py-3 text-right lg:table-cell">Доп. (підтв.)</th>
+                <th className="hidden px-3 py-3 text-right lg:table-cell">Доп. (очікує)</th>
+                <th className="px-3 py-3 text-right">Ефективн.</th>
+                <th className="px-3 py-3 text-right">Якість</th>
+                <th className="px-3 py-3 text-right sm:px-5">KPI коеф.</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
               {sortedSummaries.map((item) => (
                 <tr key={item.employeeId} className="hover:bg-slate-800/40">
-                  <td className="px-5 py-3.5">
+                  <td className="px-3 py-3 sm:px-5">
                     <div className="font-semibold text-white">{item.employeeName}</div>
                     <div className="text-xs font-mono text-slate-400">{item.badgeCode}</div>
                   </td>
-                  <td className="px-4 py-3.5 text-right font-semibold tabular-nums text-emerald-400">
+                  <td className="px-3 py-3 text-right font-semibold tabular-nums text-emerald-400">
                     {item.summary.earnedHours.toFixed(2)}
                   </td>
-                  <td className="px-4 py-3.5 text-right tabular-nums text-slate-300">
+                  <td className="hidden px-3 py-3 text-right tabular-nums text-slate-300 lg:table-cell">
                     {item.summary.productionHours.toFixed(2)}
                   </td>
-                  <td className="px-4 py-3.5 text-right tabular-nums text-slate-300">
+                  <td className="hidden px-3 py-3 text-right tabular-nums text-slate-300 lg:table-cell">
                     {(item.summary.approvedAuxiliaryHours * 60).toFixed(0)} хв
                   </td>
-                  <td className="px-4 py-3.5 text-right tabular-nums text-amber-300">
+                  <td className="hidden px-3 py-3 text-right tabular-nums text-amber-300 lg:table-cell">
                     {(item.summary.pendingAuxiliaryHours * 60).toFixed(0)} хв
                   </td>
-                  <td className="px-4 py-3.5 text-right tabular-nums text-slate-200">
+                  <td className="px-3 py-3 text-right tabular-nums text-slate-200">
                     {(item.summary.shiftEfficiency * 100).toFixed(1)}%
                   </td>
-                  <td className="px-4 py-3.5 text-right tabular-nums text-sky-300">
+                  <td className="px-3 py-3 text-right tabular-nums text-sky-300">
                     {(item.summary.qualityFactor * 100).toFixed(1)}%
                   </td>
-                  <td className="px-5 py-3.5 text-right">
+                  <td className="px-3 py-3 text-right sm:px-5">
                     <span
                       className={`inline-block rounded-lg border px-2.5 py-1 font-bold tabular-nums ${getMultiplierClass(item.summary.kpiMultiplier)}`}
                     >
