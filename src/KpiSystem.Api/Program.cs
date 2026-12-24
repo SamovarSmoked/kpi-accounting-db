@@ -1775,6 +1775,7 @@ static IReadOnlyList<EmployeePayrollRowDto> BuildEmployeePayrollRows(
 
     var activeEmployeeIds = snapshot.Keys
         .Union(logsByEmployee.Keys)
+        .Union(attendanceByEmployee.Keys)
         .ToHashSet();
 
     var results = new List<EmployeePayrollRowDto>();

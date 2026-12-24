@@ -1603,6 +1603,26 @@ public sealed class PostgresKpiRepository : IKpiRepository
             return new ReverseScanResult(false, "ALREADY_REVERSED", $"Подію сканування #{scanEventId} вже скасовано.", null, null, null);
         }
 
+        const string cancelPendingReworkSql = """
+            UPDATE rework_queue
+            SET status = 'scrapped',
+                resolved_by = @ActorName,
+                resolved_at = @ReversedAt
+            WHERE source_scan_event_id = @ScanEventId
+              AND status = 'pending';
+            """;
+
+        await connection.ExecuteAsync(new CommandDefinition(
+            cancelPendingReworkSql,
+            new
+            {
+                ScanEventId = target.Id,
+                ActorName = reversedBy.Trim(),
+                ReversedAt = reversedAt.UtcDateTime
+            },
+            transaction: transaction,
+            cancellationToken: cancellationToken));
+
         const string remainingEventsSql = """
             SELECT
                 se.id AS Id,
