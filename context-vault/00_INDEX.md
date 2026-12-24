@@ -3,7 +3,7 @@ id: index
 type: moc
 tags: [moc, kpi-system]
 summary: "Головна карта контексту kpi-system — єдина точка входу для економії токенів"
-updated: 2026-12-23
+updated: 2026-12-24
 ---
 
 # `kpi-system` — Карта контексту (MOC)
@@ -34,6 +34,7 @@ Open-source система виробничого обліку та розрах
 - [[Antifraud_Controls|Антифрод і чесний облік]] — коли реалізуєш захист від дублів, `PaceLimiter`, `append-only` чи баланс.
 - [[KPI_Decomposition_and_Formulas|Декомпозиція КПІ та формули]] — коли налаштовуєш формули КПІ, `rules_json`, нормативи чи брак.
 - [[Strict_Route_and_Kiosk_Hardening|Підгілка: жорсткий маршрут, кіоск і антифрод-гартування]] — нові рішення з гілки `dev-antifraud-strict-route` (не змінює базове бачення).
+- [[Roles_Kiosk_UX_and_Hybrid_Tracking_Plan|Підгілка: ролі, UX кіоску та план Варіанту Б]] — розділення ролей, RBAC/PIN, маршрути `/kiosk`/`/supervisor`/`/admin`/`/tv`, аналітика ККД та план гібридного обліку (не змінює базове бачення).
 
 ## 04. Проєкт і доставка (`04_Project_and_Delivery/`)
 - [[OpenSource_and_Principles|Open-Source та принципи]] — коли перевіряєш юридичну чистоту (без NDA) або архітектурні принципи.

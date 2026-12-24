@@ -3,7 +3,7 @@ id: git-evolution-hub
 type: evolution-hub
 tags: [evolution-hub, git, kpi-system]
 summary: "Центральна точка окремого графу GitHub: повна хронологія еволюції kpi-system і карта всіх гілок репозиторію"
-updated: 2026-12-23
+updated: 2026-12-24
 ---
 
 # Еволюція GitHub-репозиторію `kpi-accounting-db` (Центральна точка)
@@ -12,7 +12,7 @@ updated: 2026-12-23
 - **Базова гілка:** `main`
 - **Стан GitHub:** останні CI-прогони на `main` (`51325663944`) та `dev` (`51325653281`) — **успішні (`success`)** на коміті `485c348`; відкритих issues/PR: `0`.
 
-## Загальна еволюція проєкту (2026-12-17 → 2026-12-23)
+## Загальна еволюція проєкту (2026-12-17 → 2026-12-24)
 
 1. **Хвиля 1 — Фундамент даних та ядра (`f56db86` → `607d2f9`, 2026-12-17)**
    Закладено схему PostgreSQL 16 (`products`, `shifts`, `employees`, `operations`, `pallets`, `scan_events`, `sales_ledger`, тригер `OP-PACK`/`OP-SOLD`), доменну логіку на .NET 10, RAM-кеш `ShiftBoardCache`, репозиторій `Dapper`, живий CLI і перші інтеграційні тести в `Testcontainers.PostgreSql`.
@@ -28,6 +28,8 @@ updated: 2026-12-23
    Після незалежного аудиту коду на новій гілці `dev-antifraud-strict-route` реалізовано суворий послідовний маршрут палет, захист балансу кількості (без «воскресіння» браку і з автопереходом у `scrapped`), кіоск-термінал без `<select>` робітників, приховування `qrToken`, PIN-авторизацію кабінету майстра, потокобезпечний `ReaderWriterLockSlim` у кеші, захист від подвійної оплати та фікси `PaceLimiter` і Bluetooth-принтера. Запушено в `origin`.
 7. **Хвиля 7 — Типи робочих місць, маршрути виробів і живий тест QR/TSPL (`b9f6d61` → `036208c`+, 2026-12-23, `origin`)**
    На гілці `dev-product-routes` додано довідник `workstation_types`, таблицю `product_routes` із жорсткою атомарною перевіркою маршруту на кожен виріб (і зворотною сумісністю для старих виробів), `ProductRouteValidator`, захищені API-ендпоінти, UI-конструктор виробів і маршрутів, фільтр типу робочого місця на кіоск-терміналі та компактний пресет `TSPL2` `30×20 мм`. Проведено живий тест на PostgreSQL 16 + Bluetooth-принтері + скануванні телефоном. Запушено в `origin`.
+8. **Хвиля 8 — Розділення ролей, UX кіоску та аналітика ККД (`dev-roles-and-kiosk-ux`, від `21bf9ba`, 2026-12-24, local)**
+   Реалізовано рольову модель (`worker`, `supervisor`, `admin` + слот `director`), розділення PIN-кодів із `403 Forbidden` та `PinAuthRateLimiter` (`429`), окремі маршрути `/kiosk`, `/supervisor`, `/admin`, `/tv`, ендпоінт `GET /api/analytics/shift` та SVG-графіки погодинної аналітики. Заплановано наступну гілку Варіанту Б (гібридний облік партій і серійників).
 
 ## Карта родоводу гілок
 
@@ -42,6 +44,8 @@ flowchart LR
     synced --> hardened["e41e73d..eb53759 dev-antifraud-strict-route (origin)"]
     hardened --> routes["b9f6d61..e4210b0+ dev-product-routes (origin)"]
     routes --> devMerged["dev (fast-forward, origin)"]
+    devMerged --> rolesUx["dev-roles-and-kiosk-ux (local)"]
+    rolesUx -.-> hybridPlan["Planned: Option B Hybrid Tracking"]
 ```
 
 ## Усі гілки проєкту
@@ -54,3 +58,4 @@ flowchart LR
 | [[Branch_dev-kpi-aux-ratio]] | `485c348` | Синхронізована (злита в `dev`/`main`) | Time-Box 15% + React UI + QR/TSPL |
 | [[Branch_dev-antifraud-strict-route]] | `eb53759` | Синхронізована (в складі `dev`) | Антифрод, залізний маршрут, кіоск і PIN |
 | [[Branch_dev-product-routes]] | `HEAD` | Синхронізована (злита в `dev`) | Типи робочих місць, маршрути виробів, UI-конструктор, `30×20 мм` TSPL і `.agents/` |
+| [[Branch_dev-roles-and-kiosk-ux]] | `local` | Локальна (від `dev` `21bf9ba`) | Ролі, RBAC + `PinAuthRateLimiter`, `/kiosk` `/supervisor` `/admin` `/tv` та SVG-аналітика ККД |
