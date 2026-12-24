@@ -1,47 +1,62 @@
 ---
 id: index
-type: moc
-tags: [moc, kpi-system]
-summary: "Головна карта контексту kpi-system — єдина точка входу для економії токенів"
+title: "Карта контексту kpi-system (MOC)"
+kind: moc
+status: active
+area: [governance]
 updated: 2026-12-24
+summary: "Головна точка входу context-vault v2: Progressive Disclosure, 34 атомарні ноди та ізольований граф гілок"
+tags:
+  - kind/moc
+  - status/active
+  - area/governance
 ---
 
 # `kpi-system` — Карта контексту (MOC)
 
-Open-source система виробничого обліку та розрахунку КПІ в реальному часі (C# / .NET 10 + PostgreSQL 16 + React 18 SPA).
-**Головна мета:** максимально гнучка та автоматизована система обліку й КПІ для виробництв, де робітники постійно змінюють тип робіт протягом зміни.
+Open-source система обліку виробітку й КПІ в реальному часі (.NET 10 + PostgreSQL 16 + React 18 SPA) для виробництв, де робітники постійно змінюють тип робіт протягом зміни.
 
-## Як читати цю базу (Progressive Disclosure)
-1. Спочатку читай **тільки** `00_INDEX.md` та [[RULES|RULES.md]].
-2. Відкривай лише 1–2 нотатки, які прямо стосуються поточної задачі, і за потреби переходь на 1 крок по `[[зв'язках]]`.
-3. Не читай [[Dev_Log]] без прямого запиту історії.
+## Як читати базу (Progressive Disclosure)
+1. На старті читай **тільки** `00_INDEX.md`, [[RULES]] та (у новому чаті) [[Current_Status_and_Roadmap]].
+2. Відкривай лише 1–2 релевантні атомарні нотатки, далі за потреби — 1 крок по посиланнях.
+3. Не читай `05_Git_Evolution/` без прямого запиту історії. Живі таблиці нотаток — у `Vault_Dashboard.base`.
 
-## Правила роботи
-- [[RULES|Правила проєкту та AI-агента]] — код без коментарів, коміти `Added features for ...`, відповіді з варіантами/ROI-оцінкою та економія токенів.
+## Правила та старт роботи
+- [[RULES|RULES.md]] — нуль коментарів, «що і чому», пріоритети `P0 / P1 / P2`, ROI-перевірка, гігієна чатів і валідатор.
+- [[Current_Status_and_Roadmap]] — єдина стартова точка нового чату, 7 островів і `P0/P1/P2`.
 
 ## 01. Архітектура (`01_Architecture/`)
-- [[Tech_Stack|Технічний стек]] — .NET 10, PostgreSQL 16, Dapper, SignalR, React SPA, TSPL2, `Testcontainers`.
-- [[Modules_and_Event_Flow|Модулі, потік події та SignalR]] — структура коду, RBAC, 6-кроковий потік QR-скану та SignalR.
+- [[Tech_Stack]] — стек .NET 10, PostgreSQL 16, Dapper, SignalR, React SPA, TSPL2.
+- [[Backend_Modules_and_API]] — проєкти `KpiSystem.slnx`, Minimal API, RBAC і тести (`63` + `20`).
+- [[Frontend_SPA_and_Views]] — 4 маршрути (`/kiosk`, `/supervisor`, `/admin`, `/tv`) і хуки.
+- [[Scan_Event_Lifecycle]] — 6-кроковий потік QR-скану від кіоску до БД, RAM і SignalR.
 
 ## 02. Дані та зберігання (`02_Data_and_Storage/`)
-- [[Shift_Board_Cache|RAM-кеш зміни (вкладена хеш-таблиця)]] — `ReaderWriterLockSlim`, `TryApplyScan`, $O(1)$ лічильники.
-- [[Postgres_Schema|Схема PostgreSQL та тригери]] — 11 таблиць, `system_role`, `product_routes`, `available_qty`, аналітичні SQL.
+- [[Shift_Board_Cache]] — RAM-кеш зміни $O(1)$ під `ReaderWriterLockSlim`.
+- [[Postgres_Tables_and_Model]] — 11 таблиць `db/01_init.sql`, ролі й seed-дані.
+- [[Postgres_Triggers_Indexes_and_Queries]] — `UNIQUE`-індекси, route-aware тригер і SQL-агрегації.
 
 ## 03. Домен, КПІ та антифрод (`03_Domain_and_Antifraud/`)
-- [[Identification_and_Pallets|Ідентифікація та QR-палети]] — 5 підходів групової ідентифікації та 4 рівні автоматизації.
-- [[QR_Badges_and_TSPL_Printing|QR-бейджі, кіоск і TSPL-друк]] — `KPIW:`, `/kiosk` «2 піки», `UKR→ENG`, `30×20 мм` Bluetooth.
-- [[Antifraud_Controls|Антифрод і чесний облік]] — актуальна матриця 10 векторів захисту (7 реалізовано, 3 заплановано).
-- [[KPI_Decomposition_and_Formulas|Декомпозиція КПІ та формули]] — `EarnedHours` + `Time-Box 15%`, без фармінгу через `kpi_weight`.
+- [[Pallet_Lifecycle_and_Routes]] — палети, `available_qty`, `product_routes`, `admin` перевипуск QR.
+- [[Telemetry_and_Automation_Vision]] — 5 підходів ідентифікації та 4 рівні телеметрії (майбутнє).
+- [[QR_Badges_and_TSPL_Printing]] — `KPIW:`, `/kiosk`, `UKR→ENG`, `30×20 мм` Bluetooth.
+- [[Antifraud_Controls]] — матриця 10 векторів захисту (`7` реалізовано, `3` заплановано).
+- [[KPI_Decomposition_and_Formulas]] — `EarnedHours` + Time-Box `15%` та інваріанти.
 
-## 04. Гілки розвитку (Поточна та майбутні) (`04_Project_and_Delivery/`)
-- [[Current_Status_and_Roadmap|Поточний статус і Roadmap]] — центральна точка актуального стану й карти гілок.
-- [[Branch_Current_Roles_and_Kiosk_UX|Поточна гілка: ролі, ATM-кіоск і аналітика зміни]] — `dev-roles-and-kiosk-ux`.
-- [[Branch_Next_Hybrid_Tracking_Option_B|Наступна гілка: Варіант Б (партії + серійники)]] — `production_batches` + `unit_kind`.
-- [[Branch_Next_Director_Analytics_and_Simulator|Наступна гілка: кабінет Директора та Симулятор цеху]] — `/director` + `KpiSystem.Simulator`.
-- [[Branch_Future_Production_and_Integrations|Майбутня гілка: продакшн-деплой, антифрод і ERP]] — Caddy/HTTPS, `defect_return`, `station_id`, телеметрія.
-- [[OpenSource_and_Principles|Open-Source та принципи]] — юридична чистота без NDA.
-- [[Technical_Nuances_and_Bugs|Технічні нюанси та інваріанти]] — паралелізм, БД → RAM, `COUNT(*)::int`, `Testcontainers`.
-- [[Dev_Log|Журнал змін (Dev Log)]] — історичний лог; відкривати **лише** при запиті хронології.
+## 04. Статус, Ops і Roadmap (`04_Project_and_Delivery/`)
+- [[DevOps_Backups_and_Runbook]] — запуск, CI, `auto-backup.ps1` (5 zip), `validate-vault.ps1`.
+- [[Engineering_Invariants]] — 7 інваріантів коду й SQL.
+- [[Known_Risks_and_Tech_Debt]] — 4 відкладені ризики перед prod і таблиця багів.
+- [[OpenSource_and_Principles]] — open-source чистота без NDA.
+- [[Branch_Next_Hybrid_Tracking_Option_B]] — партії + серійники в єдиній `pallets`.
+- [[Branch_Next_Director_Analytics_and_Simulator]] — `/director` + `KpiSystem.Simulator`.
+- [[Branch_Future_Production_and_Integrations]] — HTTPS, `defect_return`, `station_id`, ERP Outbox.
 
-## 05. Окремий граф GitHub-гілок та еволюції
-Окремий ізольований граф історії гілок і еволюції проєкту зберігається у `05_Git_Evolution/Git_Evolution_Hub.md` (навмисно без wikilink, щоб у Obsidian Graph View відображався окремим графом).
+## 06. Архітектурні рішення (`06_Decisions/`)
+- [[ADR-001_TimeBox_ShiftRatio_15pct]] — чому `15%` зміни замість `60 хв`.
+- [[ADR-002_Exclude_KpiWeight_From_Pay]] — чому `kpi_weight` не множить оплату.
+- [[ADR-003_Hybrid_OptionB_Unified_Pallets]] — чому розширення `pallets` замість дублювання.
+- [[ADR-004_Role_Split_And_Pin_RBAC]] — чому 4 маршрути й PIN RBAC замість OAuth.
+
+## 05. Ізольований граф Git-еволюції
+Повна історія гілок і комітів зберігається окремо у `05_Git_Evolution/Git_Evolution_Hub.md` (навмисно без wikilink, щоб граф лишався ізольованим в Obsidian).

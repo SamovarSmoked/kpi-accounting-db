@@ -1,0 +1,82 @@
+filters:
+  and:
+    - file.ext == "md"
+properties:
+  title:
+    displayName: "Назва"
+  kind:
+    displayName: "Тип"
+  status:
+    displayName: "Статус"
+  area:
+    displayName: "Зона"
+  updated:
+    displayName: "Оновлено"
+  summary:
+    displayName: "Опис"
+views:
+  - type: table
+    name: "Активні знання"
+    filters:
+      and:
+        - status == "active"
+        - kind != "git"
+    groupBy:
+      property: kind
+      direction: ASC
+    order:
+      - file.name
+      - title
+      - kind
+      - area
+      - updated
+      - summary
+  - type: table
+    name: "Roadmap і плани"
+    filters:
+      or:
+        - status == "planned"
+        - status == "future"
+    order:
+      - file.name
+      - title
+      - status
+      - kind
+      - area
+      - summary
+  - type: table
+    name: "Рішення (ADR)"
+    filters:
+      and:
+        - kind == "adr"
+    order:
+      - file.name
+      - title
+      - status
+      - area
+      - updated
+      - summary
+  - type: table
+    name: "Усі нотатки за свіжістю"
+    groupBy:
+      property: updated
+      direction: DESC
+    order:
+      - file.name
+      - kind
+      - status
+      - area
+      - updated
+      - summary
+  - type: table
+    name: "Історія Git"
+    filters:
+      and:
+        - kind == "git"
+    order:
+      - file.name
+      - title
+      - status
+      - area
+      - updated
+      - summary

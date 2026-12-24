@@ -8,77 +8,56 @@
   "collapse-color-groups": false,
   "colorGroups": [
     {
-      "query": "tag:#moc",
+      "query": "tag:#kind/moc",
       "color": {
         "a": 1,
         "rgb": 16755200
       }
     },
     {
-      "query": "tag:#rules",
+      "query": "tag:#kind/rules",
       "color": {
         "a": 1,
         "rgb": 15092555
       }
     },
     {
-      "query": "tag:#architecture",
+      "query": "tag:#kind/arch",
       "color": {
         "a": 1,
         "rgb": 4491775
       }
     },
     {
-      "query": "tag:#storage",
-      "color": {
-        "a": 1,
-        "rgb": 2201331
-      }
-    },
-    {
-      "query": "tag:#domain",
+      "query": "tag:#kind/domain",
       "color": {
         "a": 1,
         "rgb": 4437377
       }
     },
     {
-      "query": "tag:#status",
+      "query": "tag:#kind/ops",
       "color": {
         "a": 1,
-        "rgb": 10838783
+        "rgb": 2201331
       }
     },
     {
-      "query": "tag:#branch-active",
-      "color": {
-        "a": 1,
-        "rgb": 2003199
-      }
-    },
-    {
-      "query": "tag:#branch-planned",
+      "query": "tag:#kind/adr",
       "color": {
         "a": 1,
         "rgb": 10181046
       }
     },
     {
-      "query": "tag:#branch-future",
+      "query": "tag:#kind/roadmap",
       "color": {
         "a": 1,
         "rgb": 15844367
       }
     },
     {
-      "query": "tag:#evolution-hub",
-      "color": {
-        "a": 1,
-        "rgb": 16750848
-      }
-    },
-    {
-      "query": "tag:#git-branch",
+      "query": "tag:#kind/git",
       "color": {
         "a": 1,
         "rgb": 13066468
