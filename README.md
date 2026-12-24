@@ -1,18 +1,25 @@
-# База даних обліку та КПІ
+# `kpi-system` — Облік виробітку та КПІ в реальному часі
 
-Open-source система виробничого обліку та розрахунку КПІ в реальному часі на базі **C# (.NET 10)** та **PostgreSQL 16**.
+Open-source система виробничого обліку та розрахунку КПІ на базі **C# (.NET 10)**, **PostgreSQL 16**, **SignalR** та **React 18 + TypeScript + Tailwind SPA**. Головна мета — гнучкий та автоматизований облік для виробництв, де робітники постійно змінюють тип робіт протягом зміни.
 
-## Основна ідея
-* **Швидкий облік поточної зміни:** вкладена хеш-таблиця в пам'яті (`PersonId -> OperationId -> OperationStats`) з прогрівом із PostgreSQL.
-* **Джерело істини:** `append-only` журнал подій (`scan_events`) з захистом від повторного сканування (`UNIQUE (pallet_id, operation_id)`).
-* **Автоматизація циклу виробництва:** фіксація етапів по QR-коду палети від складання до пакування (`packed`) і фінального етапу **ПРОДАНО** (`sold` + автоматичний запис виручки та прибутку в `sales_ledger`).
+## Ключові можливості
+- **RAM-кеш зміни (`ShiftBoardCache`):** $O(1)$ лічильники під `ReaderWriterLockSlim` із прогрівом із PostgreSQL.
+- **Жорсткий облік і антифрод:** `append-only` журнал `scan_events`, унікальні індекси (`23505`), індивідуальні техмаршрути (`product_routes`), контроль балансу `available_qty`, Time-Box `15%` та `PaceLimiter`.
+- **Рольовий SPA (4 маршрути):** `/kiosk` (ATM-режим «2 піки» + `UKR→ENG`), `/supervisor`, `/admin` (маршрути, оплата, SVG-аналітика ККД), `/tv`.
+- **Периферія:** персональні токени `KPIW:...` та 4 канали друку `TSPL2` (`30×20 мм` за замовчуванням).
 
-## Швидкий старт бази даних (Docker)
+## Швидкий старт
 ```bash
 docker compose up -d
+dotnet run --project src/KpiSystem.Api
+npm --prefix src/kpi-web run dev
+dotnet test KpiSystem.slnx -c Release
 ```
-Піднімає PostgreSQL 16, автоматично застосовує схему [`db/01_init.sql`](./db/01_init.sql) та завантажує тестові дані [`db/02_seed.sql`](./db/02_seed.sql) (3 моделі відеокарт, 2 зміни по 8 робітників, 5 етапів циклу та 30 палет із QR-кодами).
+- Дефолтні dev PIN: майстер `1234` (`KPI_SUPERVISOR_PIN`), адмін `9999` (`KPI_ADMIN_PIN`).
+- Деталі запуску, CI, автобекапу (ротація 5 архівів) і валідації бази знань — у ранбуку нижче.
 
-## Документація проєкту
-* [Архітектурний контекст](./PROJECT_CONTEXT.md)
-* [Поточний статус, план робіт та трекер](./PROJECT_STATUS.md)
+## Навігація по контексту (єдине джерело правди)
+- [Карта контексту Obsidian (`00_INDEX.md`)](./context-vault/00_INDEX.md)
+- [Поточний статус і Roadmap (`Current_Status_and_Roadmap.md`)](./context-vault/04_Project_and_Delivery/Current_Status_and_Roadmap.md)
+- [DevOps, автобекапи та ранбук (`DevOps_Backups_and_Runbook.md`)](./context-vault/04_Project_and_Delivery/DevOps_Backups_and_Runbook.md)
+- [Інтерактивна карта 7 островів (`kpi_divide_and_conquer_plan.html`)](./docs/kpi_divide_and_conquer_plan.html)
