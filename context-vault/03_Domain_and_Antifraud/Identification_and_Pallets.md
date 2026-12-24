@@ -38,3 +38,4 @@ updated: 2026-12-17
 - [[QR_Badges_and_TSPL_Printing]]
 - [[Antifraud_Controls]]
 - [[Modules_and_Event_Flow]]
+- [[Branch_Next_Hybrid_Tracking_Option_B]]

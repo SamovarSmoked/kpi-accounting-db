@@ -50,10 +50,24 @@
       }
     },
     {
-      "query": "tag:#subbranch",
+      "query": "tag:#branch-active",
       "color": {
         "a": 1,
-        "rgb": 3851480
+        "rgb": 2003199
+      }
+    },
+    {
+      "query": "tag:#branch-planned",
+      "color": {
+        "a": 1,
+        "rgb": 10181046
+      }
+    },
+    {
+      "query": "tag:#branch-future",
+      "color": {
+        "a": 1,
+        "rgb": 15844367
       }
     },
     {

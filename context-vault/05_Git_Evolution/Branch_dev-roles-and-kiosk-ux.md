@@ -21,6 +21,9 @@ updated: 2026-12-24
    - `/admin` — довідники, маршрути, робочі місця, працівники й ролі, принтер, прев'ю «Аналітика · Директор» із SVG-графіками та payroll;
    - `/tv` — read-only табло цеху.
 4. **Аналітика зміни:** новий ендпоінт `GET /api/analytics/shift` (погодинні кошики сканів, загальний ККД, воронка палет, розріз за операціями).
+5. **Оптимізації аудиту швидкодії (застосовано):** `LoadShiftContextAsync` + `Task.WhenAll`, SQL `GetPalletStatusSummaryAsync`, кешовані SHA-256 хеші у `RoleAuthHelper`, `PruneStaleKeys` у `PinAuthRateLimiter`, спільний хук `useTsplPrinter`, розділений `loadPayroll`/`hourlyRateRef`, `useCallback` у `App.tsx`, `useMemo` у `ShiftAnalyticsPanel`, фікси `/kiosk` і адаптивний `/tv`.
+6. **Очищення основного графу:** видалено застарілі вузли (`Realtime_Sync`, `Strict_Route_and_Kiosk_Hardening`, `Roles_Kiosk_UX_and_Hybrid_Tracking_Plan`), актуалізовано базові нотатки та створено 4 чіткі гілки розвитку.
+7. **Перевірки:** `63/63` unit-тестів, `20/20` `Testcontainers.PostgreSql`, QA-перевірка у браузері на `http://localhost:5000`.
 
 ## Запланована наступна гілка
 - **Варіант Б — гібридний облік (партії + серійні одиниці):** таблиця `production_batches`, `products.tracking_mode` (`batch_container` | `serialized_unit`) та розширення `pallets` полями `unit_kind`, `batch_id`, `parent_pallet_id` без дублювання маршрутів, `scan_events` чи кешу зміни.
